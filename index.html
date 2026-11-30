@@ -72,6 +72,8 @@
   .kinds { display:flex; background:var(--card); border-radius:10px; padding:3px; }
   .kb { border:0; background:none; color:var(--muted); padding:7px 10px; border-radius:8px; font-size:14px; }
   .kb.on { background:var(--accent); color:#000; font-weight:600; }
+  .reset { display:none; margin:10px 0 0 auto; border:0; border-radius:10px; padding:8px 14px; background:var(--card); color:var(--accent); font-size:14px; font-weight:600; }
+  .reset.show { display:block; }
   .grp { font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--accent); margin:12px 0 2px; }
   .btn { margin-top:8px; border:0; border-radius:10px; padding:8px 12px; background:var(--line); color:var(--text); font-size:14px; }
   #settings { display:none; background:var(--card); border-radius:14px; padding:14px; margin-bottom:12px; }
@@ -115,6 +117,7 @@
   <div class="qwrap"><textarea id="q" rows="1" placeholder="Наприклад: Сірі бджоли"></textarea><button type="button" class="clr" id="clr" aria-label="Очистити">✕</button></div>
   <button class="go">Шукати</button>
 </form>
+<button type="button" class="reset" id="reset">↺ Новий пошук</button>
 <div id="out"></div>
 <p class="sub" style="text-align:center;margin-top:28px">Дані про фільми: <a href="https://www.themoviedb.org" target="_blank" style="color:var(--muted)">TMDB</a> · де дивитися: <a href="https://www.justwatch.com/ua" target="_blank" style="color:var(--muted)">JustWatch</a>.<br>Цей продукт використовує TMDB API, але не схвалений і не сертифікований TMDB.</p>
 
@@ -410,6 +413,14 @@ function setMode(m) {
 const syncClr = () => ($("clr").style.display = $("q").value ? "block" : "none");
 $("q").addEventListener("input", syncClr);
 $("clr").onclick = () => { $("q").value = ""; syncClr(); $("q").focus(); };
+$("reset").onclick = () => {
+  $("q").value = ""; syncClr();
+  $("out").innerHTML = ""; results = [];
+  S.list = []; S.tmdbPage = 0; S.tmdbTotal = 0; S.fetcher = null; S.note = "";
+  $("reset").classList.remove("show");
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  $("q").focus();
+};
 $("tTitle").onclick = () => setMode("title");
 $("tDesc").onclick = () => setMode("description");
 
@@ -432,6 +443,7 @@ $("f").onsubmit = async (e) => {
       results = await search(q, "description");
       if (results.length) S.note = `<p class="sub" style="margin-top:12px">За назвою нічого немає — ось що підібрав за змістом запиту:</p>`;
     }
+    $("reset").classList.add("show");
     if (!results.length) { $("out").innerHTML = `<p class="msg">Нічого не знайшов 😕<br><span class="sub">Спробуй вкладку «За описом» або іншу назву</span></p>`; return; }
     await showPage(0);
     if (results.length === 1) where(0);
@@ -487,6 +499,7 @@ async function loadForSorting() {
 }
 
 async function showPage(p) {
+  $("reset").classList.add("show");
   // догрузити з TMDB, якщо на цій сторінці бракує результатів
   while (view().length < (p + 1) * PER_PAGE && hasMore()) await loadMore();
   results = S.list;

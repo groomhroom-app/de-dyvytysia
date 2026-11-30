@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Де дивитися</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon.svg">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#12121a">
+<style>
+  :root { --bg:#12121a; --card:#1d1d29; --line:#2a2a3a; --text:#f1f1f5; --muted:#9a9ab0; --accent:#ffb020; --ok:#3ecf8e; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.4 -apple-system,system-ui,sans-serif;
+         padding:env(safe-area-inset-top) 16px calc(env(safe-area-inset-bottom) + 24px); }
+  header { display:flex; align-items:center; justify-content:space-between; }
+  h1 { font-size:26px; margin:18px 0 12px; }
+  h1 span { color:var(--accent); }
+  .gear { border:0; background:var(--card); color:var(--text); width:40px; height:40px; border-radius:12px; font-size:20px; }
+  .tabs { display:flex; background:var(--card); border-radius:12px; padding:4px; margin-bottom:10px; }
+  .tabs button { flex:1; border:0; background:none; color:var(--muted); padding:9px; border-radius:9px; font-size:15px; }
+  .tabs button.on { background:var(--accent); color:#000; font-weight:600; }
+  form { display:flex; gap:8px; }
+  textarea, input { width:100%; border:0; border-radius:12px; padding:12px; background:var(--card); color:var(--text); font:inherit; }
+  textarea { flex:1; resize:none; }
+  .go { border:0; border-radius:12px; padding:0 18px; background:var(--accent); font-weight:700; font-size:16px; color:#000; }
+  .msg { color:var(--muted); text-align:center; margin:24px 0; }
+  .item { display:flex; gap:12px; background:var(--card); border-radius:14px; padding:10px; margin-top:12px; }
+  .item img.p, .noimg { width:72px; height:108px; border-radius:8px; object-fit:cover; background:var(--line); flex:none; }
+  .item h3 { margin:0 0 2px; font-size:17px; }
+  .sub { color:var(--muted); font-size:13px; }
+  .ov { font-size:13px; color:#c9c9d6; margin-top:4px; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+  .row { display:flex; align-items:center; gap:8px; padding:7px 0; border-top:1px solid var(--line); font-size:14px; text-decoration:none; color:var(--text); }
+  .row img { width:26px; height:26px; border-radius:6px; }
+  .row b { flex:1; font-weight:600; }
+  .tag { font-size:12px; padding:2px 8px; border-radius:20px; background:var(--line); color:var(--muted); white-space:nowrap; }
+  .tag.ok { background:rgba(62,207,142,.15); color:var(--ok); }
+  .btn { margin-top:8px; border:0; border-radius:10px; padding:8px 12px; background:var(--line); color:var(--text); font-size:14px; }
+  #settings { display:none; background:var(--card); border-radius:14px; padding:14px; margin-bottom:12px; }
+  #settings label { display:block; font-size:13px; color:var(--muted); margin:10px 0 4px; }
+  #settings input { background:var(--bg); }
+  #settings a { color:var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Де <span>дивитися</span></h1>
+  <button class="gear" id="gear" aria-label="Налаштування">⚙︎</button>
+</header>
+
+<div id="settings">
+  <b>Ключі доступу</b>
+  <div class="sub">Зберігаються лише на цьому телефоні.</div>
+  <label>TMDB — API Read Access Token (<a href="https://www.themoviedb.org/settings/api" target="_blank">отримати</a>)</label>
+  <input id="kTmdb" autocomplete="off" placeholder="eyJhbGciOi…">
+  <label>Gemini API key — для пошуку за описом (<a href="https://aistudio.google.com/apikey" target="_blank">отримати</a>)</label>
+  <input id="kGem" autocomplete="off" placeholder="AIza…">
+  <button class="btn" id="save" style="background:var(--accent);color:#000;font-weight:600">Зберегти</button>
+</div>
+
+<div class="tabs">
+  <button id="tTitle" class="on" type="button">За назвою</button>
+  <button id="tDesc" type="button">За описом</button>
+</div>
+<form id="f">
+  <textarea id="q" rows="1" placeholder="Наприклад: Сірі бджоли"></textarea>
+  <button class="go">Шукати</button>
+</form>
+<div id="out"></div>
+
+<script>
+const TMDB = "https://api.themoviedb.org/3";
+const KIND = { free: "Безкоштовно", ads: "Безкоштовно (з рекламою)", flatrate: "За підпискою", rent: "Оренда", buy: "Покупка" };
+// Українські сервіси: поки посилання на пошук; автоматичну перевірку додамо через окремий сервер
+const UA_SERVICES = [
+  { name: "SWEET.TV", domain: "sweet.tv" },
+  { name: "MEGOGO", domain: "megogo.net" },
+  { name: "Київстар ТБ", domain: "tv.kyivstar.ua" },
+  { name: "Takflix", domain: "takflix.com" },
+];
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]));
+const store = { get: (k) => { try { return localStorage.getItem(k) || ""; } catch { return ""; } },
+                set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
+let mode = "title", results = [];
+
+// ---- Налаштування ----
+function toggleSettings(show) { $("settings").style.display = show ? "block" : "none"; }
+$("kTmdb").value = store.get("tmdb"); $("kGem").value = store.get("gemini");
+$("gear").onclick = () => toggleSettings($("settings").style.display !== "block");
+$("save").onclick = () => { store.set("tmdb", $("kTmdb").value.trim()); store.set("gemini", $("kGem").value.trim()); toggleSettings(false); };
+if (!store.get("tmdb")) toggleSettings(true);
+
+// ---- API ----
+async function tmdb(path, params = {}) {
+  const key = store.get("tmdb");
+  if (!key) throw new Error("додай ключ TMDB у налаштуваннях ⚙︎");
+  const url = new URL(TMDB + path);
+  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+  const r = await fetch(url, { headers: { Authorization: `Bearer ${key}`, accept: "application/json" } });
+  if (r.status === 401) throw new Error("ключ TMDB не підходить");
+  if (!r.ok) throw new Error(`TMDB ${r.status}`);
+  return r.json();
+}
+
+async function guessTitles(description) {
+  const key = store.get("gemini");
+  if (!key) throw new Error("для пошуку за описом додай ключ Gemini у налаштуваннях ⚙︎");
+  const prompt = `Користувач описує фільм або серіал, назву якого не пам'ятає. Поверни до 5 найімовірніших варіантів як JSON-масив об'єктів {"title": оригінальна назва, "year": рік (число), "type": "movie" або "tv"}. Без пояснень. Опис: """${description}"""`;
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(key)}`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", temperature: 0.2 } }),
+  });
+  if (!r.ok) throw new Error(`Gemini ${r.status}`);
+  const d = await r.json();
+  try { return JSON.parse(d?.candidates?.[0]?.content?.parts?.[0]?.text || "[]"); } catch { return []; }
+}
+
+function shape(r, forcedType) {
+  const type = forcedType || r.media_type;
+  if (type !== "movie" && type !== "tv") return null;
+  const date = r.release_date || r.first_air_date || "";
+  return { id: r.id, type, title: r.title || r.name, original: r.original_title || r.original_name,
+           year: date.slice(0, 4), overview: r.overview || "",
+           poster: r.poster_path ? `https://image.tmdb.org/t/p/w342${r.poster_path}` : null };
+}
+
+async function search(q) {
+  let list = [];
+  if (mode === "description") {
+    for (const g of (await guessTitles(q)).slice(0, 5)) {
+      const tv = g.type === "tv";
+      const params = { query: g.title, language: "uk-UA" };
+      if (g.year) params[tv ? "first_air_date_year" : "year"] = g.year;
+      const hit = (await tmdb(tv ? "/search/tv" : "/search/movie", params)).results?.[0];
+      if (hit) list.push(shape(hit, tv ? "tv" : "movie"));
+    }
+  } else {
+    list = ((await tmdb("/search/multi", { query: q, language: "uk-UA", include_adult: "false" })).results || []).map((r) => shape(r));
+  }
+  const seen = new Set();
+  return list.filter((r) => r && !seen.has(r.type + r.id) && seen.add(r.type + r.id)).slice(0, 12);
+}
+
+// ---- Інтерфейс ----
+function setMode(m) {
+  mode = m;
+  $("tTitle").classList.toggle("on", m === "title");
+  $("tDesc").classList.toggle("on", m === "description");
+  $("q").rows = m === "title" ? 1 : 3;
+  $("q").placeholder = m === "title" ? "Наприклад: Сірі бджоли" : "Опиши сюжет: «хлопець застряг на Марсі і вирощує картоплю»";
+}
+$("tTitle").onclick = () => setMode("title");
+$("tDesc").onclick = () => setMode("description");
+
+$("f").onsubmit = async (e) => {
+  e.preventDefault();
+  const q = $("q").value.trim();
+  if (!q) return;
+  $("q").blur();
+  $("out").innerHTML = `<p class="msg">${mode === "description" ? "Згадую, що це за фільм…" : "Шукаю…"}</p>`;
+  try {
+    results = await search(q);
+    if (!results.length) { $("out").innerHTML = `<p class="msg">Нічого не знайшов 😕</p>`; return; }
+    $("out").innerHTML = results.map((m, i) => `
+      <div class="item">
+        ${m.poster ? `<img class="p" src="${m.poster}" alt="">` : `<div class="noimg"></div>`}
+        <div style="flex:1;min-width:0">
+          <h3>${esc(m.title)}</h3>
+          <div class="sub">${esc(m.year)} · ${m.type === "tv" ? "серіал" : "фільм"}${m.original && m.original !== m.title ? " · " + esc(m.original) : ""}</div>
+          <div class="ov">${esc(m.overview)}</div>
+          <div id="w${i}"><button class="btn" data-i="${i}">Де дивитися?</button></div>
+        </div>
+      </div>`).join("");
+    document.querySelectorAll("[data-i]").forEach((b) => (b.onclick = () => where(+b.dataset.i)));
+    if (results.length === 1) where(0);
+  } catch (err) {
+    $("out").innerHTML = `<p class="msg">Помилка: ${esc(err.message)}</p>`;
+  }
+};
+
+async function where(i) {
+  const m = results[i], box = $("w" + i);
+  box.innerHTML = `<p class="sub">Перевіряю сервіси…</p>`;
+  const rows = [];
+  try {
+    const ua = (await tmdb(`/${m.type}/${m.id}/watch/providers`)).results?.UA;
+    for (const kind of Object.keys(KIND))
+      for (const p of ua?.[kind] || [])
+        rows.push(`<a class="row" href="${esc(ua.link)}" target="_blank">${p.logo_path ? `<img src="https://image.tmdb.org/t/p/w92${p.logo_path}">` : ""}<b>${esc(p.provider_name)}</b><span class="tag ok">${KIND[kind]}</span></a>`);
+  } catch {}
+  for (const s of UA_SERVICES) {
+    const q = encodeURIComponent(`site:${s.domain} "${m.title}"`);
+    rows.push(`<a class="row" href="https://www.google.com/search?q=${q}" target="_blank"><b>${s.name}</b><span class="tag">Перевірити на сайті ›</span></a>`);
+  }
+  box.innerHTML = rows.join("");
+}
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+</script>
+</body>
+</html>

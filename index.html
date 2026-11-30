@@ -91,7 +91,7 @@ let mode = "title", results = [];
 function toggleSettings(show) { $("settings").style.display = show ? "block" : "none"; }
 $("kTmdb").value = store.get("tmdb"); $("kGem").value = store.get("gemini");
 $("gear").onclick = () => toggleSettings($("settings").style.display !== "block");
-$("save").onclick = () => { store.set("tmdb", $("kTmdb").value.trim()); store.set("gemini", $("kGem").value.trim()); store.set("gemModel", ""); toggleSettings(false); };
+$("save").onclick = () => { store.set("tmdb", $("kTmdb").value.trim()); store.set("gemini", $("kGem").value.trim()); store.set("gemModels", ""); store.set("gemGood", ""); toggleSettings(false); };
 if (!store.get("tmdb")) toggleSettings(true);
 
 // ---- API ----
@@ -108,40 +108,63 @@ async function tmdb(path, params = {}) {
 
 const GEM = "https://generativelanguage.googleapis.com/v1beta";
 
-// Знаходить доступну швидку модель Gemini (назви моделей Google часто змінює)
-async function pickModel(key, force = false) {
-  const cached = store.get("gemModel");
-  if (cached && !force) return cached;
+// Список доступних швидких моделей Gemini (назви моделей Google часто змінює)
+async function listModels(key) {
+  const cached = store.get("gemModels");
+  if (cached) { try { const a = JSON.parse(cached); if (a.length) return a; } catch {} }
   const r = await fetch(`${GEM}/models?pageSize=200&key=${encodeURIComponent(key)}`);
   if (r.status === 400 || r.status === 403) throw new Error("ключ Gemini не підходить");
   if (!r.ok) throw new Error(`Gemini ${r.status}`);
   const models = ((await r.json()).models || [])
     .filter((m) => (m.supportedGenerationMethods || []).includes("generateContent"))
     .map((m) => m.name.replace("models/", ""))
-    .filter((n) => /^gemini-/.test(n) && /flash/.test(n) && !/(image|tts|audio|live|embedding|exp|preview|thinking)/.test(n));
-  const rank = (n) => (n.includes("lite") ? 1 : 0) + (/-\d{3}$/.test(n) ? 0.5 : 0);
-  models.sort((a, b) => rank(a) - rank(b) || b.localeCompare(a, undefined, { numeric: true }));
-  const pick = models.includes("gemini-flash-latest") ? "gemini-flash-latest" : models[0];
-  if (!pick) throw new Error("не знайшов доступної моделі Gemini");
-  store.set("gemModel", pick);
-  return pick;
+    .filter((n) => /^gemini-/.test(n) && /flash/.test(n) && !/(image|tts|audio|live|embedding|exp|thinking)/.test(n));
+  // спершу стабільні, потім preview; серед них — новіші вище
+  const rank = (n) => (n.includes("preview") ? 2 : 0) + (/-\d{3}$/.test(n) ? 0.5 : 0);
+  models.sort((x, y) => rank(x) - rank(y) || y.localeCompare(x, undefined, { numeric: true }));
+  if (!models.length) throw new Error("не знайшов доступної моделі Gemini");
+  store.set("gemModels", JSON.stringify(models));
+  return models;
 }
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function guessTitles(description) {
   const key = store.get("gemini");
   if (!key) throw new Error("для пошуку за описом додай ключ Gemini у налаштуваннях ⚙︎");
   const prompt = `Користувач описує фільм або серіал, назву якого не пам'ятає. Поверни до 5 найімовірніших варіантів як JSON-масив об'єктів {"title": оригінальна назва, "year": рік (число), "type": "movie" або "tv"}. Без пояснень. Опис: """${description}"""`;
-  const call = async (model) => fetch(`${GEM}/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
+  const call = (model) => fetch(`${GEM}/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", temperature: 0.2 } }),
   });
-  let r = await call(await pickModel(key));
-  if (r.status === 404) r = await call(await pickModel(key, true)); // модель зникла — шукаємо нову
-  if (r.status === 429) throw new Error("ліміт Gemini вичерпано, спробуй за хвилину");
-  if (!r.ok) throw new Error(`Gemini ${r.status}`);
-  const d = await r.json();
-  const text = (d?.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("");
-  try { const a = JSON.parse(text.replace(/^```(json)?|```$/g, "").trim()); return Array.isArray(a) ? a : []; } catch { return []; }
+
+  let models = await listModels(key);
+  const good = store.get("gemGood");
+  if (good && models.includes(good)) models = [good, ...models.filter((m) => m !== good)];
+
+  let last = 0, refreshed = false;
+  for (let i = 0; i < Math.min(models.length, 6); i++) {
+    const model = models[i];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const r = await call(model);
+      last = r.status;
+      if (r.ok) {
+        store.set("gemGood", model);
+        const d = await r.json();
+        const text = (d?.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("");
+        try { const a = JSON.parse(text.replace(/^```(json)?|```$/g, "").trim()); return Array.isArray(a) ? a : []; } catch { return []; }
+      }
+      if (r.status === 400 || r.status === 403) throw new Error("ключ Gemini не підходить");
+      if (r.status === 404 && !refreshed) { // список застарів — оновити
+        store.set("gemModels", ""); refreshed = true; models = await listModels(key); i = -1; break;
+      }
+      if (r.status === 503 || r.status === 500 || r.status === 429) { if (attempt === 0) await sleep(1500); continue; }
+      break;
+    }
+  }
+  if (last === 429) throw new Error("ліміт Gemini вичерпано, спробуй за хвилину");
+  if (last === 503) throw new Error("сервери Gemini перевантажені, спробуй трохи пізніше");
+  throw new Error(`Gemini ${last}`);
 }
 
 function shape(r, forcedType) {

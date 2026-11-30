@@ -327,7 +327,7 @@ function sameFilm(m, title, year) {
   return Math.abs(+m.year - +year) <= 1;
 }
 // Адреса сервера Cloudflare (worker/worker.js) — для MEGOGO і Takflix
-const WORKER = "";
+const WORKER = "https://de-dyvytysia.prihodon.workers.dev";
 async function viaWorker(path, m) {
   if (!WORKER) return undefined;
   for (const q of [...new Set([m.title, m.original].filter(Boolean))]) {
@@ -338,7 +338,7 @@ async function viaWorker(path, m) {
   }
   return null;
 }
-const MEGOGO_RULE = { svod: "За підпискою", tvod: "Оренда / покупка", advod: "Безкоштовно (з рекламою)", free: "Безкоштовно", avod: "Безкоштовно (з рекламою)" };
+const MEGOGO_RULE = { svod: "За підпискою", fvod: "Безкоштовно", tvod: "Оренда / покупка", advod: "Безкоштовно (з рекламою)", free: "Безкоштовно", avod: "Безкоштовно (з рекламою)" };
 const CHECKERS = [
   { name: "SWEET.TV", key: "sweet", async check(m) {
       for (const q of [...new Set([m.title, m.original].filter(Boolean))]) {
@@ -394,7 +394,7 @@ async function where(i) {
     html = `<div class="grp">Є в Україні</div>` + html +
       (link ? `<a class="row" href="${esc(link)}" target="_blank"><b>Ціни та деталі на JustWatch</b><span class="tag">відкрити ›</span></a>` : "");
   } else {
-    html = `<p class="sub" style="margin-top:8px">Серед сервісів, які перевіряються автоматично (SWEET.TV, Netflix, Apple TV, Google Play та ін.), цього фільму немає.</p>`;
+    html = `<p class="sub" style="margin-top:8px">Серед сервісів, які перевіряються автоматично (SWEET.TV, MEGOGO, Takflix, Netflix, Apple TV, Google Play та ін.), цього фільму немає.</p>`;
   }
 
   // 2) Неперевірені сервіси — сховані під кнопкою

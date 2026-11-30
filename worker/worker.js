@@ -62,6 +62,13 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { headers: cors });
 
     const url = new URL(request.url);
+    if (url.pathname === "/debug") {
+      const q = url.searchParams.get("q") || "Дюна";
+      const r = await fetch(`https://megogo.net/ua/films/main?q=${encodeURIComponent(q)}&view_type=list&ajax=true&widget=widget_7`, { headers: { "user-agent": UA, accept: "application/json", "accept-language": "uk" } });
+      const t = await r.text();
+      let keys = null; try { const j = JSON.parse(t); keys = { top: Object.keys(j), data: Object.keys(j.data || {}), widgets: Object.keys(j.data?.widgets || {}) }; } catch {}
+      return new Response(JSON.stringify({ colo: request.cf?.colo, country: request.cf?.country, status: r.status, ct: r.headers.get("content-type"), len: t.length, keys, videoItems: (t.match(/videoItem/g) || []).length, sample: t.slice(0, 300) }), { headers: { ...cors, "content-type": "application/json" } });
+    }
     const q = (url.searchParams.get("q") || "").trim().slice(0, 120);
     const fn = { "/megogo": megogo, "/takflix": takflix }[url.pathname];
     if (!fn) return new Response(JSON.stringify({ ok: true, service: "de-dyvytysia" }), { headers: { ...cors, "content-type": "application/json" } });

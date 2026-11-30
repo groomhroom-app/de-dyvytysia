@@ -108,11 +108,11 @@ const KIND = { free: "Безкоштовно", ads: "Безкоштовно (з 
 const g = (domain) => (t) => `https://www.google.com/search?q=${encodeURIComponent(`site:${domain} "${t}"`)}`;
 const SOURCES = [
   { group: "Українські онлайн-кінотеатри", items: [
-    { name: "SWEET.TV", url: g("sweet.tv"), note: "підписка, частина безкоштовно" },
-    { name: "MEGOGO", url: g("megogo.net"), note: "підписка, оренда, є безкоштовні" },
-    { name: "Київстар ТБ", url: g("tv.kyivstar.ua"), note: "підписка" },
+    { name: "SWEET.TV", url: (t) => `https://sweet.tv/ua-uk/search?q=${encodeURIComponent(t)}`, note: "підписка, частина безкоштовно" },
+    { name: "MEGOGO", url: (t) => `https://megogo.net/ua/search-extended?q=${encodeURIComponent(t)}`, note: "підписка, оренда, є безкоштовні" },
+    { name: "Київстар ТБ", url: (t) => `https://tv.kyivstar.ua/ua/search?query=${encodeURIComponent(t)}`, note: "відкриє пошук у Київстар ТБ" },
     { name: "Vodafone TV", url: g("vodafone.ua"), note: "підписка" },
-    { name: "Takflix", url: g("takflix.com"), note: "українське кіно, оренда" },
+    { name: "Takflix", url: (t) => `https://takflix.com/uk/search?query=${encodeURIComponent(t)}`, note: "українське кіно, оренда" },
     { name: "1+1 video", url: g("1plus1.video"), note: "фільми й серіали 1+1" },
   ]},
   { group: "Міжнародні підписки", items: [

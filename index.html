@@ -132,7 +132,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function guessTitles(description) {
   const key = store.get("gemini");
   if (!key) throw new Error("для пошуку за описом додай ключ Gemini у налаштуваннях ⚙︎");
-  const prompt = `Користувач описує фільм або серіал, назву якого не пам'ятає. Поверни до 5 найімовірніших варіантів як JSON-масив об'єктів {"title": оригінальна назва, "year": рік (число), "type": "movie" або "tv"}. Без пояснень. Опис: """${description}"""`;
+  const prompt = `Користувач описує фільм або серіал, назву якого не пам'ятає, або просить добірку на тему (жанр, свято, настрій). Якщо це конкретний сюжет — поверни до 5 найімовірніших варіантів; якщо тема — до 8 найкращих і найпопулярніших фільмів. Формат: як JSON-масив об'єктів {"title": оригінальна назва, "year": рік (число), "type": "movie" або "tv"}. Без пояснень. Опис: """${description}"""`;
   const call = (model) => fetch(`${GEM}/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", temperature: 0.2 } }),
@@ -176,10 +176,10 @@ function shape(r, forcedType) {
            poster: r.poster_path ? `https://image.tmdb.org/t/p/w342${r.poster_path}` : null };
 }
 
-async function search(q) {
+async function search(q, m = mode) {
   let list = [];
-  if (mode === "description") {
-    for (const g of (await guessTitles(q)).slice(0, 5)) {
+  if (m === "description") {
+    for (const g of (await guessTitles(q)).slice(0, 8)) {
       const tv = g.type === "tv";
       const params = { query: g.title, language: "uk-UA" };
       if (g.year) params[tv ? "first_air_date_year" : "year"] = g.year;
@@ -212,8 +212,14 @@ $("f").onsubmit = async (e) => {
   $("out").innerHTML = `<p class="msg">${mode === "description" ? "Згадую, що це за фільм…" : "Шукаю…"}</p>`;
   try {
     results = await search(q);
-    if (!results.length) { $("out").innerHTML = `<p class="msg">Нічого не знайшов 😕</p>`; return; }
-    $("out").innerHTML = results.map((m, i) => `
+    let note = "";
+    if (!results.length && mode === "title" && store.get("gemini")) {
+      $("out").innerHTML = `<p class="msg">За назвою не знайшов — шукаю за змістом…</p>`;
+      results = await search(q, "description");
+      if (results.length) note = `<p class="sub" style="margin-top:12px">За назвою нічого немає — ось що підібрав за змістом запиту:</p>`;
+    }
+    if (!results.length) { $("out").innerHTML = `<p class="msg">Нічого не знайшов 😕<br><span class="sub">Спробуй вкладку «За описом» або іншу назву</span></p>`; return; }
+    $("out").innerHTML = note + results.map((m, i) => `
       <div class="item">
         ${m.poster ? `<img class="p" src="${m.poster}" alt="">` : `<div class="noimg"></div>`}
         <div style="flex:1;min-width:0">

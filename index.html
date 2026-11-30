@@ -201,7 +201,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function guessTitles(description) {
   const key = store.get("gemini");
   if (!key) throw new Error("для пошуку за описом додай ключ Gemini у налаштуваннях ⚙︎");
-  const prompt = `Користувач описує фільм або серіал, назву якого не пам'ятає, або просить добірку на тему (жанр, свято, настрій). Якщо це конкретний сюжет — поверни до 5 найімовірніших варіантів; якщо тема — до 20 найкращих і найпопулярніших фільмів. Формат: як JSON-масив об'єктів {"title": оригінальна назва, "year": рік (число), "type": "movie" або "tv"}. Без пояснень. Опис: """${description}"""`;
+  const prompt = `Ти — помічник у пошуку фільмів і серіалів. Запит користувача: """${description}"""
+Визнач тип запиту:
+- "specific" — користувач описує КОНКРЕТНИЙ фільм/серіал (сюжет, актора, героя) або пише назву неточно;
+- "topic" — користувач хоче добірку на тему, жанр, свято, настрій (наприклад «фільми про гонки»).
+Поверни ЛИШЕ JSON-об'єкт:
+{"type": "specific" або "topic",
+ "titles": [{"title": оригінальна назва англійською або мовою оригіналу, "year": рік першого виходу (число), "type": "movie" або "tv"}],
+ "keywords": [3–6 коротких англійських ключових слів теми для бази TMDB, напр. "car racing", "street racing"]}
+Для "specific" — до 5 найімовірніших варіантів. Для "topic" — 25–30 найкращих і найпопулярніших різних фільмів і серіалів на цю тему, різних років; якщо є франшиза, перелічи всі її частини окремо.`;
   const call = (model) => fetch(`${GEM}/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", temperature: 0.2 } }),
@@ -221,7 +229,11 @@ async function guessTitles(description) {
         store.set("gemGood", model);
         const d = await r.json();
         const text = (d?.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("");
-        try { const a = JSON.parse(text.replace(/^```(json)?|```$/g, "").trim()); return Array.isArray(a) ? a : []; } catch { return []; }
+        try {
+          const a = JSON.parse(text.replace(/^```(json)?|```$/g, "").trim());
+          if (Array.isArray(a)) return { type: "specific", titles: a, keywords: [] };
+          return { type: a.type || "specific", titles: Array.isArray(a.titles) ? a.titles : [], keywords: Array.isArray(a.keywords) ? a.keywords : [] };
+        } catch { return { type: "specific", titles: [], keywords: [] }; }
       }
       if (r.status === 400 || r.status === 403) throw new Error("ключ Gemini не підходить");
       if (r.status === 404 && !refreshed) { // список застарів — оновити
@@ -248,36 +260,98 @@ function shape(r, forcedType) {
 
 // Стан пошуку для посторінкового показу
 const PER_PAGE = 10;
-const S = { list: [], tmdbPage: 0, tmdbTotal: 0, q: "", note: "", sort: "best", kind: "all", guessed: new Set() };
+const S = { list: [], tmdbPage: 0, tmdbTotal: 0, q: "", note: "", sort: "best", kind: "all", guessed: new Set(), parts: new Set(), fetcher: null };
 
 function addUnique(items) {
   const seen = new Set(S.list.map((r) => r.type + r.id));
   for (const r of items) if (r && !seen.has(r.type + r.id)) { seen.add(r.type + r.id); S.list.push(r); }
 }
 
+// Знайти в TMDB фільми/серіали, які назвав Gemini
+async function findGuesses(titles) {
+  const hits = await Promise.all(titles.map(async (g) => {
+    const tv = g.type === "tv";
+    const params = { query: g.title, language: "uk-UA" };
+    if (g.year) params[tv ? "first_air_date_year" : "year"] = g.year;
+    try {
+      let h = (await tmdb(tv ? "/search/tv" : "/search/movie", params)).results?.[0];
+      if (!h && g.year) { delete params.year; delete params.first_air_date_year; h = (await tmdb(tv ? "/search/tv" : "/search/movie", params)).results?.[0]; }
+      return h ? shape(h, tv ? "tv" : "movie") : null;
+    } catch { return null; }
+  }));
+  return hits.filter(Boolean);
+}
+
+// Додати всі частини франшиз (наприклад, усі «Форсажі») для перших знайдених фільмів
+async function expandCollections(items, limit = 5) {
+  const movies = items.filter((m) => m.type === "movie").slice(0, limit);
+  const seenCol = new Set();
+  const parts = await Promise.all(movies.map(async (m) => {
+    try {
+      const col = (await tmdb(`/movie/${m.id}`, { language: "uk-UA" })).belongs_to_collection;
+      if (!col || seenCol.has(col.id)) return [];
+      seenCol.add(col.id);
+      const c = await tmdb(`/collection/${col.id}`, { language: "uk-UA" });
+      return (c.parts || []).sort((a, b) => String(a.release_date).localeCompare(String(b.release_date))).map((p) => shape(p, "movie"));
+    } catch { return []; }
+  }));
+  return parts.flat().filter(Boolean);
+}
+
+// Тематична добірка з TMDB за ключовими словами (фільми + серіали), по сторінках
+async function makeDiscover(words) {
+  const ids = [];
+  await Promise.all(words.slice(0, 6).map(async (w) => {
+    try { for (const k of ((await tmdb("/search/keyword", { query: w })).results || []).slice(0, 2)) ids.push(k.id); } catch {}
+  }));
+  const kw = [...new Set(ids)].join("|");
+  if (!kw) return null;
+  return async (page) => {
+    const base = { language: "uk-UA", with_keywords: kw, sort_by: "popularity.desc", "vote_count.gte": 30, page };
+    const [mv, tv] = await Promise.all([
+      tmdb("/discover/movie", base).catch(() => ({ results: [], total_pages: 0 })),
+      tmdb("/discover/tv", base).catch(() => ({ results: [], total_pages: 0 })),
+    ]);
+    const items = [...(mv.results || []).map((r) => shape(r, "movie")), ...(tv.results || []).map((r) => shape(r, "tv"))]
+      .sort((a, b) => b.popularity - a.popularity);
+    return { items, total: Math.min(Math.max(mv.total_pages || 0, tv.total_pages || 0), 25) };
+  };
+}
+
+function markGuessed(items) { items.forEach((m) => S.guessed.add(m.type + m.id)); }
+
 async function search(q, m = mode) {
-  S.list = []; S.tmdbPage = 0; S.tmdbTotal = 0; S.q = q; S.guessed = new Set();
+  S.list = []; S.tmdbPage = 0; S.tmdbTotal = 0; S.q = q; S.guessed = new Set(); S.parts = new Set(); S.fetcher = null;
   if (m === "description") {
-    const guesses = (await guessTitles(q)).slice(0, 20);
-    const hits = await Promise.all(guesses.map(async (g) => {
-      const tv = g.type === "tv";
-      const params = { query: g.title, language: "uk-UA" };
-      if (g.year) params[tv ? "first_air_date_year" : "year"] = g.year;
-      try { const hit = (await tmdb(tv ? "/search/tv" : "/search/movie", params)).results?.[0]; return hit ? shape(hit, tv ? "tv" : "movie") : null; } catch { return null; }
-    }));
-    addUnique(hits);
+    const g = await guessTitles(q);
+    const limit = g.type === "topic" ? 30 : 5;
+    const hits = await findGuesses(g.titles.slice(0, limit));
+    markGuessed(hits); addUnique(hits);
+    const parts = await expandCollections(hits, g.type === "topic" ? 8 : 3);
+    parts.forEach((x) => S.parts.add(x.type + x.id)); addUnique(parts);
+    if (g.type === "topic" && g.keywords.length) {
+      S.fetcher = await makeDiscover(g.keywords);
+      if (S.fetcher) await loadMore();
+    }
   } else {
+    S.fetcher = async (page) => {
+      const d = await tmdb("/search/multi", { query: S.q, language: "uk-UA", include_adult: "false", page });
+      return { items: (d.results || []).map((r) => shape(r)), total: d.total_pages || 0 };
+    };
     await loadMore();
+    // якщо знайдено частину франшизи — додати всі її частини
+    const top = S.list.filter((x) => titleScore(x, q) >= 70).slice(0, 3);
+    if (top.length) addUnique(await expandCollections(top, 3));
   }
   return S.list;
 }
 
-// Наступна сторінка результатів TMDB (по 20 штук)
+// Наступна сторінка результатів (пошук за назвою або тематична добірка)
 async function loadMore() {
-  if (S.tmdbPage && S.tmdbPage >= S.tmdbTotal) return false;
-  const d = await tmdb("/search/multi", { query: S.q, language: "uk-UA", include_adult: "false", page: S.tmdbPage + 1 });
-  S.tmdbPage = d.page || S.tmdbPage + 1; S.tmdbTotal = d.total_pages || 0;
-  addUnique((d.results || []).map((r) => shape(r)));
+  if (!S.fetcher || (S.tmdbPage && S.tmdbPage >= S.tmdbTotal)) return false;
+  const { items, total } = await S.fetcher(S.tmdbPage + 1);
+  S.tmdbPage += 1; S.tmdbTotal = total;
+  addUnique(items);
   return true;
 }
 const hasMore = () => S.tmdbPage > 0 && S.tmdbPage < S.tmdbTotal;
@@ -297,7 +371,7 @@ function titleScore(m, q) {
   return best;
 }
 function bestScore(m) {
-  return (S.guessed.has(m.type + m.id) ? 120 : 0) + titleScore(m, S.q) * 2 +
+  return (S.guessed.has(m.type + m.id) ? 120 : S.parts.has(m.type + m.id) ? 90 : 0) + titleScore(m, S.q) * 2 +
     Math.log10(1 + m.popularity) * 12 + Math.min(m.votes, 5000) / 500;
 }
 // Відфільтрований і відсортований список
@@ -316,17 +390,12 @@ function view() {
 // Якщо серед знайденого немає схожої назви — питаємо Gemini, що мав на увазі користувач
 async function addGeminiGuesses(q) {
   if (!store.get("gemini") || S.list.some((m) => titleScore(m, q) >= 70)) return false;
-  let guesses = [];
-  try { guesses = (await guessTitles(q)).slice(0, 5); } catch { return false; }
-  const hits = await Promise.all(guesses.map(async (g) => {
-    const tv = g.type === "tv";
-    const params = { query: g.title, language: "uk-UA" };
-    if (g.year) params[tv ? "first_air_date_year" : "year"] = g.year;
-    try { const h = (await tmdb(tv ? "/search/tv" : "/search/movie", params)).results?.[0]; return h ? shape(h, tv ? "tv" : "movie") : null; } catch { return null; }
-  }));
-  const found = hits.filter(Boolean);
-  found.forEach((m) => S.guessed.add(m.type + m.id));
-  addUnique(found);
+  let g;
+  try { g = await guessTitles(q); } catch { return false; }
+  const found = await findGuesses(g.titles.slice(0, 5));
+  const parts = await expandCollections(found, 2);
+  markGuessed(found); parts.forEach((x) => S.parts.add(x.type + x.id));
+  addUnique(found); addUnique(parts);
   return found.length > 0;
 }
 
@@ -398,7 +467,7 @@ function pager(p, list) {
   for (const n of [...nums].sort((a, b) => a - b)) { if (n - prev > 1) html += `<span class="dots">…</span>`; html += btn(n); prev = n; }
   if (hasMore()) html += `<span class="dots">…</span>`;
   html += p < last ? btn(p + 1, "›", false) : `<button class="pg" disabled>›</button>`;
-  const total = S.tmdbTotal ? ` з ~${Math.min(S.tmdbTotal * 20, 9999)}` : "";
+  const total = S.tmdbTotal ? ` з багатьох` : "";
   return html + `</div><div class="sub" style="text-align:center">Сторінка ${p + 1} · показано ${p * PER_PAGE + 1}–${Math.min((p + 1) * PER_PAGE, list.length)}${hasMore() ? total : ` з ${list.length}`}</div>`;
 }
 

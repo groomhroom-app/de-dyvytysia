@@ -326,6 +326,19 @@ function sameFilm(m, title, year) {
   if (!m.year || !year) return true;
   return Math.abs(+m.year - +year) <= 1;
 }
+// Адреса сервера Cloudflare (worker/worker.js) — для MEGOGO і Takflix
+const WORKER = "";
+async function viaWorker(path, m) {
+  if (!WORKER) return undefined;
+  for (const q of [...new Set([m.title, m.original].filter(Boolean))]) {
+    const r = await fetch(`${WORKER}/${path}?q=${encodeURIComponent(q)}`);
+    if (!r.ok) throw new Error(path);
+    const hit = ((await r.json()).items || []).find((x) => sameFilm(m, x.title, x.year));
+    if (hit) return hit;
+  }
+  return null;
+}
+const MEGOGO_RULE = { svod: "За підпискою", tvod: "Оренда / покупка", advod: "Безкоштовно (з рекламою)", free: "Безкоштовно", avod: "Безкоштовно (з рекламою)" };
 const CHECKERS = [
   { name: "SWEET.TV", key: "sweet", async check(m) {
       for (const q of [...new Set([m.title, m.original].filter(Boolean))]) {
@@ -337,6 +350,14 @@ const CHECKERS = [
         if (hit) return { label: "За підпискою", link: `https://sweet.tv/ua-uk/movie/${hit.slug}` };
       }
       return null;
+  }},
+  { name: "MEGOGO", async check(m) {
+      const hit = await viaWorker("megogo", m);
+      return hit ? { label: MEGOGO_RULE[hit.rule] || "Є на сервісі", link: hit.url } : hit;
+  }},
+  { name: "Takflix", async check(m) {
+      const hit = await viaWorker("takflix", m);
+      return hit ? { label: "Оренда", link: hit.url } : hit;
   }},
 ];
 

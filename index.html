@@ -324,24 +324,42 @@ async function where(i) {
   box.innerHTML = `<p class="sub">Перевіряю сервіси…</p>`;
   let html = "";
 
-  // 1) Підтверджені пропозиції в Україні (дані JustWatch через TMDB)
+  // 1) Лише підтверджені пропозиції в Україні (дані JustWatch через TMDB)
+  let found = 0, link = "";
   try {
     const ua = (await tmdb(`/${m.type}/${m.id}/watch/providers`)).results?.UA;
-    const rows = [];
+    link = ua?.link || "";
+    const seen = new Set();
     for (const kind of Object.keys(KIND))
-      for (const p of ua?.[kind] || [])
-        rows.push(`<a class="row" href="${esc(ua.link)}" target="_blank">${p.logo_path ? `<img src="https://image.tmdb.org/t/p/w92${p.logo_path}">` : ""}<b>${esc(p.provider_name)}</b><span class="tag ok">${KIND[kind]} ✓</span></a>`);
-    if (rows.length) html += `<div class="grp">Точно є в Україні</div>` + rows.join("") +
-      `<a class="row" href="${esc(ua.link)}" target="_blank"><b>Ціни та всі варіанти на JustWatch</b><span class="tag">відкрити ›</span></a>`;
+      for (const p of ua?.[kind] || []) {
+        if (seen.has(p.provider_name + kind)) continue;
+        seen.add(p.provider_name + kind); found++;
+        html += `<a class="row" href="${esc(link)}" target="_blank">${p.logo_path ? `<img src="https://image.tmdb.org/t/p/w92${p.logo_path}">` : ""}<b>${esc(p.provider_name)}</b><span class="tag ok">${KIND[kind]} ✓</span></a>`;
+      }
   } catch {}
 
-  // 2) Де ще пошукати (легальні сервіси)
-  for (const sec of SOURCES) {
-    html += `<div class="grp">${sec.group}</div>`;
-    for (const it of sec.items)
-      html += `<a class="row" href="${esc(it.url(t, o))}" target="_blank"><b>${esc(it.name)}<br><span class="sub" style="font-weight:400">${esc(it.note)}</span></b><span class="tag">шукати ›</span></a>`;
+  if (found) {
+    html = `<div class="grp">Є в Україні</div>` + html +
+      `<a class="row" href="${esc(link)}" target="_blank"><b>Ціни та деталі на JustWatch</b><span class="tag">відкрити ›</span></a>`;
+  } else {
+    html = `<p class="sub" style="margin-top:8px">Серед сервісів, які можна перевірити автоматично, цього фільму немає.</p>`;
   }
+
+  // 2) Неперевірені сервіси — сховані під кнопкою
+  let more = "";
+  for (const sec of SOURCES) {
+    more += `<div class="grp">${sec.group}</div>`;
+    for (const it of sec.items)
+      more += `<a class="row" href="${esc(it.url(t, o))}" target="_blank"><b>${esc(it.name)}<br><span class="sub" style="font-weight:400">${esc(it.note)}</span></b><span class="tag">шукати ›</span></a>`;
+  }
+  html += `<button class="btn" id="mb${i}">Пошукати на інших сервісах ▾</button><div id="mx${i}" style="display:none">
+    <p class="sub" style="margin-top:8px">Ці сервіси автоматично не перевіряються — посилання відкриває пошук на сайті.</p>${more}</div>`;
   box.innerHTML = html;
+  $("mb" + i).onclick = () => {
+    const x = $("mx" + i), open = x.style.display === "none";
+    x.style.display = open ? "block" : "none";
+    $("mb" + i).textContent = open ? "Сховати інші сервіси ▴" : "Пошукати на інших сервісах ▾";
+  };
 }
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { updateViaCache: "none" });

@@ -54,6 +54,14 @@
   .trailer { position:relative; width:100%; aspect-ratio:16/9; margin-top:8px; border-radius:10px; overflow:hidden; background:#000; }
   .trailer iframe { position:absolute; inset:0; width:100%; height:100%; border:0; }
   .acts { display:flex; gap:8px; flex-wrap:wrap; }
+  .rates { display:flex; flex-wrap:wrap; gap:6px; margin-top:5px; }
+  .rate { font-size:12px; padding:2px 8px; border-radius:20px; text-decoration:none; background:var(--line); color:var(--text); white-space:nowrap; }
+  .rate b { font-weight:600; } .rate span { color:var(--muted); }
+  .rate.hi { background:rgba(62,207,142,.18); color:var(--ok); }
+  .rate.mid { background:rgba(255,176,32,.18); color:var(--accent); }
+  .rate.lo { background:rgba(255,90,90,.18); color:#ff7a7a; }
+  .rate.none { color:var(--muted); }
+  .rate.imdb { background:#f5c518; color:#000; }
   .grp { font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--accent); margin:12px 0 2px; }
   .btn { margin-top:8px; border:0; border-radius:10px; padding:8px 12px; background:var(--line); color:var(--text); font-size:14px; }
   #settings { display:none; background:var(--card); border-radius:14px; padding:14px; margin-bottom:12px; }
@@ -224,6 +232,7 @@ function shape(r, forcedType) {
   const date = r.release_date || r.first_air_date || "";
   return { id: r.id, type, title: r.title || r.name, original: r.original_title || r.original_name,
            year: date.slice(0, 4), overview: r.overview || "",
+           rating: r.vote_average || 0, votes: r.vote_count || 0,
            poster: r.poster_path ? `https://image.tmdb.org/t/p/w342${r.poster_path}` : null };
 }
 
@@ -279,11 +288,13 @@ $("f").onsubmit = async (e) => {
         <div style="flex:1;min-width:0">
           <h3>${esc(m.title)}</h3>
           <div class="sub">${esc(m.year)} · ${m.type === "tv" ? "серіал" : "фільм"}${m.original && m.original !== m.title ? " · " + esc(m.original) : ""}</div>
+          <div class="rates" id="r${i}">${rateBadge("TMDB", m.rating, m.votes, `https://www.themoviedb.org/${m.type}/${m.id}`)}</div>
           <div class="ov" id="ov${i}">${esc(m.overview) || "Опису немає"}</div>${m.overview.length > 120 ? `<button class="more" data-more="${i}">Повний опис ▾</button>` : ""}
           <div class="acts"><button class="btn" data-tr="${i}">▶ Трейлер</button></div><div id="t${i}"></div><div id="w${i}"><button class="btn" data-i="${i}">Де дивитися?</button></div>
         </div>
       </div>`).join("");
     document.querySelectorAll("[data-i]").forEach((b) => (b.onclick = () => where(+b.dataset.i)));
+    results.forEach((m, i) => addImdb(m, i));
     document.querySelectorAll("[data-tr]").forEach((b) => (b.onclick = () => trailer(+b.dataset.tr, b)));
     document.querySelectorAll("[data-more]").forEach((b) => (b.onclick = () => {
       const ov = $("ov" + b.dataset.more), open = ov.classList.toggle("open");
@@ -360,6 +371,23 @@ const CHECKERS = [
       return hit ? { label: "Оренда", link: hit.url } : hit;
   }},
 ];
+
+// ---- Рейтинги ----
+function rateBadge(src, val, votes, link) {
+  if (!val || !votes) return `<span class="rate none">${src}: ще немає оцінок</span>`;
+  const v = Math.round(val * 10) / 10;
+  const cls = v >= 7.5 ? "hi" : v >= 6 ? "mid" : "lo";
+  const n = votes >= 1000 ? (votes / 1000).toFixed(votes >= 10000 ? 0 : 1).replace(".0", "") + " тис." : String(votes);
+  return `<a class="rate ${cls}" href="${esc(link)}" target="_blank">★ ${v.toFixed(1)} <b>${src}</b> <span>${n} гол.</span></a>`;
+}
+async function addImdb(m, i) {
+  try {
+    const ids = await tmdb(`/${m.type}/${m.id}/external_ids`);
+    if (!ids.imdb_id) return;
+    const box = $("r" + i);
+    if (box) box.insertAdjacentHTML("beforeend", `<a class="rate imdb" href="https://www.imdb.com/title/${encodeURIComponent(ids.imdb_id)}/" target="_blank"><b>IMDb</b> оцінка ›</a>`);
+  } catch {}
+}
 
 async function where(i) {
   const m = results[i], box = $("w" + i);

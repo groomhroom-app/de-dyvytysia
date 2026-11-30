@@ -63,11 +63,23 @@ export default {
 
     const url = new URL(request.url);
     if (url.pathname === "/debug") {
-      const q = url.searchParams.get("q") || "Дюна";
-      const r = await fetch(`https://megogo.net/ua/films/main?q=${encodeURIComponent(q)}&view_type=list&ajax=true&widget=widget_7`, { headers: { "user-agent": UA, accept: "application/json", "accept-language": "uk" } });
-      const t = await r.text();
-      let keys = null; try { const j = JSON.parse(t); keys = { top: Object.keys(j), data: Object.keys(j.data || {}), widgets: Object.keys(j.data?.widgets || {}) }; } catch {}
-      return new Response(JSON.stringify({ colo: request.cf?.colo, country: request.cf?.country, status: r.status, ct: r.headers.get("content-type"), len: t.length, keys, videoItems: (t.match(/videoItem/g) || []).length, sample: t.slice(0, 300) }), { headers: { ...cors, "content-type": "application/json" } });
+      const q = encodeURIComponent(url.searchParams.get("q") || "Дюна");
+      const variants = {
+        base: [`https://megogo.net/ua/films/main?q=${q}&view_type=list&ajax=true&widget=widget_7`, {}],
+        xrw: [`https://megogo.net/ua/films/main?q=${q}&view_type=list&ajax=true&widget=widget_7`, { "x-requested-with": "XMLHttpRequest" }],
+        xrwRef: [`https://megogo.net/ua/films/main?q=${q}&view_type=list&ajax=true&widget=widget_7`, { "x-requested-with": "XMLHttpRequest", referer: "https://megogo.net/ua/films/main" }],
+        search: [`https://megogo.net/ua/search-extended?q=${q}`, {}],
+      };
+      const out = { colo: request.cf?.colo };
+      for (const [k, [u, h]] of Object.entries(variants)) {
+        try {
+          const r = await fetch(u, { headers: { "user-agent": UA, accept: k === "search" ? "text/html" : "application/json", "accept-language": "uk", ...h } });
+          const t = await r.text();
+          let w = null; try { w = Object.keys(JSON.parse(t).data?.widgets || {}); } catch {}
+          out[k] = { s: r.status, len: t.length, widgets: w, videoItems: (t.match(/videoItem/g) || []).length, views: (t.match(/\/ua\/view\/\d+/g) || []).length };
+        } catch (e) { out[k] = String(e); }
+      }
+      return new Response(JSON.stringify(out), { headers: { ...cors, "content-type": "application/json" } });
     }
     const q = (url.searchParams.get("q") || "").trim().slice(0, 120);
     const fn = { "/megogo": megogo, "/takflix": takflix }[url.pathname];

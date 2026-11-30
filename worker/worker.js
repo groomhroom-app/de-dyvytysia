@@ -72,6 +72,17 @@ export default {
 
     const url = new URL(request.url);
     const q = (url.searchParams.get("q") || "").trim().slice(0, 120);
+    if (url.searchParams.get("diag") === "1") {
+      const u = `https://megogo.net/ua/search-extended?q=${encodeURIComponent(url.searchParams.get("q") || "Дюна")}`;
+      const h = { "user-agent": UA, accept: "text/html", "accept-language": "uk" };
+      const m = await fetch(u, { headers: h, redirect: "manual" });
+      const f = await fetch(u, { headers: h });
+      const t = await f.text();
+      const strip = (x) => (x || "").replace(/^https?:\/\/[^/]+/, "");
+      return new Response(JSON.stringify({ manualStatus: m.status, location: strip(m.headers.get("location")), setCookie: (m.headers.get("set-cookie") || "").split(";")[0].split("=")[0],
+        followStatus: f.status, redirected: f.redirected, finalPath: strip(f.url).split("?")[0], finalHasQ: f.url.includes("q="),
+        titleTag: (t.match(/<title>([^<]{0,80})/) || [])[1] }), { headers: { ...cors, "content-type": "application/json" } });
+    }
     const fn = { "/megogo": megogo, "/takflix": takflix }[url.pathname];
     if (!fn) return new Response(JSON.stringify({ ok: true, service: "de-dyvytysia" }), { headers: { ...cors, "content-type": "application/json" } });
     if (!q) return new Response(JSON.stringify({ items: [] }), { headers: { ...cors, "content-type": "application/json" } });

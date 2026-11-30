@@ -5,7 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Де дивитися</title>
 <link rel="manifest" href="manifest.json">
-<link rel="apple-touch-icon" href="icon.svg">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="theme-color" content="#12121a">
@@ -42,6 +43,17 @@
          background:var(--line); color:var(--text); font-size:14px; line-height:26px; padding:0; display:none; }
   .ov.open { -webkit-line-clamp:unset; display:block; }
   .more { border:0; background:none; color:var(--accent); font-size:13px; padding:2px 0; }
+  h1 { display:flex; align-items:center; gap:10px; }
+  .logo { width:40px; height:40px; flex:none; }
+  .logo .d { stroke-dasharray:420; stroke-dashoffset:420; animation:draw 1.1s ease-out forwards; }
+  .logo .d2 { animation-delay:.25s; } .logo .d3 { animation-delay:.5s; } .logo .d4 { animation-delay:.7s; }
+  .logo .play { transform-origin:282px 238px; transform-box:view-box; opacity:0; animation:pop .5s 1.1s ease-out forwards, pulse 2.4s 1.8s ease-in-out infinite; }
+  @keyframes draw { to { stroke-dashoffset:0; } }
+  @keyframes pop { from { opacity:0; transform:scale(.3); } to { opacity:1; transform:scale(1); } }
+  @keyframes pulse { 0%,100% { transform:scale(1); } 50% { transform:scale(1.18); } }
+  .trailer { position:relative; width:100%; aspect-ratio:16/9; margin-top:8px; border-radius:10px; overflow:hidden; background:#000; }
+  .trailer iframe { position:absolute; inset:0; width:100%; height:100%; border:0; }
+  .acts { display:flex; gap:8px; flex-wrap:wrap; }
   .grp { font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--accent); margin:12px 0 2px; }
   .btn { margin-top:8px; border:0; border-radius:10px; padding:8px 12px; background:var(--line); color:var(--text); font-size:14px; }
   #settings { display:none; background:var(--card); border-radius:14px; padding:14px; margin-bottom:12px; }
@@ -52,7 +64,18 @@
 </head>
 <body>
 <header>
-  <h1>Де <span>дивитися</span></h1>
+  <h1><svg class="logo" viewBox="0 0 512 512" aria-hidden="true">
+    <rect width="512" height="512" rx="112" fill="#1d1d29"/>
+    <g transform="translate(0,-12)">
+      <g fill="none" stroke="#ffb020" stroke-width="42" stroke-linecap="round" stroke-linejoin="round">
+        <path class="d" d="M212 120 H344 V356"/>
+        <path class="d d2" d="M212 120 C210 240 192 316 146 356"/>
+        <path class="d d3" d="M116 356 H396"/>
+        <path class="d d4" d="M128 356 V418 M384 356 V418"/>
+      </g>
+      <path class="play" d="M254 200 L310 238 L254 276 Z" fill="#ffb020" stroke="#ffb020" stroke-width="10" stroke-linejoin="round"/>
+    </g>
+  </svg><span class="ttl"><span style="color:var(--text)">Де</span> <span>дивитися</span></span></h1>
   <button class="gear" id="gear" aria-label="Налаштування">⚙︎</button>
 </header>
 
@@ -257,10 +280,11 @@ $("f").onsubmit = async (e) => {
           <h3>${esc(m.title)}</h3>
           <div class="sub">${esc(m.year)} · ${m.type === "tv" ? "серіал" : "фільм"}${m.original && m.original !== m.title ? " · " + esc(m.original) : ""}</div>
           <div class="ov" id="ov${i}">${esc(m.overview) || "Опису немає"}</div>${m.overview.length > 120 ? `<button class="more" data-more="${i}">Повний опис ▾</button>` : ""}
-          <div id="w${i}"><button class="btn" data-i="${i}">Де дивитися?</button></div>
+          <div class="acts"><button class="btn" data-tr="${i}">▶ Трейлер</button></div><div id="t${i}"></div><div id="w${i}"><button class="btn" data-i="${i}">Де дивитися?</button></div>
         </div>
       </div>`).join("");
     document.querySelectorAll("[data-i]").forEach((b) => (b.onclick = () => where(+b.dataset.i)));
+    document.querySelectorAll("[data-tr]").forEach((b) => (b.onclick = () => trailer(+b.dataset.tr, b)));
     document.querySelectorAll("[data-more]").forEach((b) => (b.onclick = () => {
       const ov = $("ov" + b.dataset.more), open = ov.classList.toggle("open");
       b.textContent = open ? "Згорнути ▴" : "Повний опис ▾";
@@ -270,6 +294,29 @@ $("f").onsubmit = async (e) => {
     $("out").innerHTML = `<p class="msg">Помилка: ${esc(err.message)}</p>`;
   }
 };
+
+// Офіційний трейлер з TMDB (YouTube): спершу українською, потім англійською
+async function trailer(i, btn) {
+  const m = results[i], box = $("t" + i);
+  if (box.innerHTML) { box.innerHTML = ""; btn.textContent = "▶ Трейлер"; return; }
+  btn.textContent = "Шукаю трейлер…";
+  let vids = [];
+  for (const lang of ["uk-UA", "en-US"]) {
+    try { vids = vids.concat((await tmdb(`/${m.type}/${m.id}/videos`, { language: lang })).results || []); } catch {}
+  }
+  vids = vids.filter((v) => v.site === "YouTube");
+  const score = (v) => (v.type === "Trailer" ? 4 : v.type === "Teaser" ? 2 : 0) + (v.official ? 2 : 0) + (v.iso_639_1 === "uk" ? 3 : 0);
+  vids.sort((a, b) => score(b) - score(a));
+  const v = vids[0];
+  if (!v) {
+    btn.textContent = "▶ Трейлер";
+    box.innerHTML = `<a class="row" target="_blank" href="https://www.youtube.com/results?search_query=${encodeURIComponent((m.original || m.title) + " official trailer")}"><b>Трейлера в базі немає</b><span class="tag">шукати на YouTube ›</span></a>`;
+    return;
+  }
+  btn.textContent = "✕ Сховати трейлер";
+  box.innerHTML = `<div class="trailer"><iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(v.key)}?playsinline=1&rel=0" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe></div>
+    <div class="sub" style="margin-top:4px">${esc(v.name)}${v.iso_639_1 === "uk" ? " · українською" : ""}</div>`;
+}
 
 async function where(i) {
   const m = results[i], box = $("w" + i);

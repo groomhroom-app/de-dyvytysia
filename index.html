@@ -318,12 +318,35 @@ async function trailer(i, btn) {
     <div class="sub" style="margin-top:4px">${esc(v.name)}${v.iso_639_1 === "uk" ? " · українською" : ""}</div>`;
 }
 
+// ---- Автоматична перевірка українських сервісів ----
+const norm = (x) => String(x || "").toLowerCase().replace(/[«»"'’ʼ`.,:;!?–—\-()\[\]]/g, " ").replace(/ё/g, "е").replace(/\s+/g, " ").trim();
+function sameFilm(m, title, year) {
+  const ok = [m.title, m.original].some((t) => t && norm(t) === norm(title));
+  if (!ok) return false;
+  if (!m.year || !year) return true;
+  return Math.abs(+m.year - +year) <= 1;
+}
+const CHECKERS = [
+  { name: "SWEET.TV", key: "sweet", async check(m) {
+      for (const q of [...new Set([m.title, m.original].filter(Boolean))]) {
+        const r = await fetch("https://api.sweet.tv/SearchService/Search.json", {
+          method: "POST", headers: { "content-type": "application/json", "x-accept-language": "uk", "x-device": "1;22;40;2;9.3.13" },
+          body: JSON.stringify({ needle: q, country: "UA" }) });
+        if (!r.ok) continue;
+        const hit = ((await r.json()).result || []).find((x) => x.type === "Movie" && sameFilm(m, x.text, (String(x.subtext).match(/\d{4}/) || [])[0]));
+        if (hit) return { label: "За підпискою", link: `https://sweet.tv/ua-uk/movie/${hit.slug}` };
+      }
+      return null;
+  }},
+];
+
 async function where(i) {
   const m = results[i], box = $("w" + i);
   const t = m.title, o = m.original || m.title;
   box.innerHTML = `<p class="sub">Перевіряю сервіси…</p>`;
   let html = "";
 
+  const checks = Promise.all(CHECKERS.map(async (c) => { try { return { c, res: await c.check(m) }; } catch { return { c, res: undefined }; } }));
   // 1) Лише підтверджені пропозиції в Україні (дані JustWatch через TMDB)
   let found = 0, link = "";
   try {
@@ -338,18 +361,26 @@ async function where(i) {
       }
   } catch {}
 
+  const jw = html; html = "";
+  const checked = new Set();
+  for (const { c, res } of await checks) {
+    if (res === undefined) continue; // перевірка не вдалася — лишаємо в «інших»
+    checked.add(c.name);
+    if (res) { found++; html += `<a class="row" href="${esc(res.link)}" target="_blank"><b>${esc(c.name)}</b><span class="tag ok">${esc(res.label)} ✓</span></a>`; }
+  }
+  html += jw;
   if (found) {
     html = `<div class="grp">Є в Україні</div>` + html +
-      `<a class="row" href="${esc(link)}" target="_blank"><b>Ціни та деталі на JustWatch</b><span class="tag">відкрити ›</span></a>`;
+      (link ? `<a class="row" href="${esc(link)}" target="_blank"><b>Ціни та деталі на JustWatch</b><span class="tag">відкрити ›</span></a>` : "");
   } else {
-    html = `<p class="sub" style="margin-top:8px">Серед сервісів, які можна перевірити автоматично, цього фільму немає.</p>`;
+    html = `<p class="sub" style="margin-top:8px">Серед сервісів, які перевіряються автоматично (SWEET.TV, Netflix, Apple TV, Google Play та ін.), цього фільму немає.</p>`;
   }
 
   // 2) Неперевірені сервіси — сховані під кнопкою
   let more = "";
   for (const sec of SOURCES) {
     more += `<div class="grp">${sec.group}</div>`;
-    for (const it of sec.items)
+    for (const it of sec.items.filter((it) => !checked.has(it.name)))
       more += `<a class="row" href="${esc(it.url(t, o))}" target="_blank"><b>${esc(it.name)}<br><span class="sub" style="font-weight:400">${esc(it.note)}</span></b><span class="tag">шукати ›</span></a>`;
   }
   html += `<button class="btn" id="mb${i}">Пошукати на інших сервісах ▾</button><div id="mx${i}" style="display:none">

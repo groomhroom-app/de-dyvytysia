@@ -6,7 +6,7 @@
 // GET /takflix?q=Назва -> { items: [{ title, year, url }] }
 
 const ALLOWED_ORIGINS = ["https://groomhroom-app.github.io"];
-const UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
 
 const decode = (s) => String(s || "")
   .replace(/&laquo;/g, "«").replace(/&raquo;/g, "»").replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'")
@@ -71,7 +71,7 @@ export default {
 
     // Кеш на 6 годин, щоб не навантажувати сайти
     const cache = caches.default;
-    const key = new Request(`https://cache.local${url.pathname}?q=${encodeURIComponent(q.toLowerCase())}`);
+    const key = new Request(`https://cache.local/v2${url.pathname}?q=${encodeURIComponent(q.toLowerCase())}`);
     let res = await cache.match(key);
     if (!res) {
       try {

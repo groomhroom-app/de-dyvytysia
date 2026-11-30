@@ -13,20 +13,22 @@ const decode = (s) => String(s || "")
   .replace(/&amp;/g, "&").replace(/&nbsp;/g, " ").replace(/&#(\d+);/g, (_, n) => String.fromCharCode(+n)).trim();
 
 async function megogo(q) {
-  const url = `https://megogo.net/ua/films/main?q=${encodeURIComponent(q)}&view_type=list&ajax=true&widget=widget_7`;
-  const r = await fetch(url, { headers: { "user-agent": UA, accept: "application/json", "accept-language": "uk" } });
+  // JSON-віджет MEGOGO з сервера повертає порожньо, тому читаємо звичайну сторінку пошуку
+  const r = await fetch(`https://megogo.net/ua/search-extended?q=${encodeURIComponent(q)}`, { headers: { "user-agent": UA, accept: "text/html", "accept-language": "uk" } });
   if (!r.ok) throw new Error("megogo " + r.status);
-  const html = (await r.json())?.data?.widgets?.widget_7?.html || "";
-  const items = [];
+  const html = await r.text();
+  const items = [], seen = new Set();
   for (const chunk of html.split(/(?=<div[^>]*\bvideoItem\b)/).slice(1)) {
     const tag = (chunk.match(/^<div[^>]*>/) || [""])[0];
     const title = decode((tag.match(/data-title="([^"]*)"/) || [])[1]);
-    if (!title) continue;
+    const path = (chunk.match(/href="(\/ua\/view\/[^"?#]+)/) || [])[1];
+    if (!title || !path || seen.has(path)) continue;
+    seen.add(path);
     items.push({
       title,
       rule: (tag.match(/data-vod-rule="([^"]*)"/) || [])[1] || "",
       year: ((chunk.match(/class="video-year"[^>]*>\s*(\d{4})/) || [])[1]) || "",
-      url: "https://megogo.net" + ((chunk.match(/href="(\/ua\/view\/[^"?#]+)/) || [])[1] || "/ua"),
+      url: "https://megogo.net" + path,
     });
     if (items.length >= 20) break;
   }
@@ -62,25 +64,6 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { headers: cors });
 
     const url = new URL(request.url);
-    if (url.pathname === "/debug") {
-      const q = encodeURIComponent(url.searchParams.get("q") || "Дюна");
-      const variants = {
-        base: [`https://megogo.net/ua/films/main?q=${q}&view_type=list&ajax=true&widget=widget_7`, {}],
-        xrw: [`https://megogo.net/ua/films/main?q=${q}&view_type=list&ajax=true&widget=widget_7`, { "x-requested-with": "XMLHttpRequest" }],
-        xrwRef: [`https://megogo.net/ua/films/main?q=${q}&view_type=list&ajax=true&widget=widget_7`, { "x-requested-with": "XMLHttpRequest", referer: "https://megogo.net/ua/films/main" }],
-        search: [`https://megogo.net/ua/search-extended?q=${q}`, {}],
-      };
-      const out = { colo: request.cf?.colo };
-      for (const [k, [u, h]] of Object.entries(variants)) {
-        try {
-          const r = await fetch(u, { headers: { "user-agent": UA, accept: k === "search" ? "text/html" : "application/json", "accept-language": "uk", ...h } });
-          const t = await r.text();
-          let w = null; try { w = Object.keys(JSON.parse(t).data?.widgets || {}); } catch {}
-          out[k] = { s: r.status, len: t.length, widgets: w, videoItems: (t.match(/videoItem/g) || []).length, views: (t.match(/\/ua\/view\/\d+/g) || []).length };
-        } catch (e) { out[k] = String(e); }
-      }
-      return new Response(JSON.stringify(out), { headers: { ...cors, "content-type": "application/json" } });
-    }
     const q = (url.searchParams.get("q") || "").trim().slice(0, 120);
     const fn = { "/megogo": megogo, "/takflix": takflix }[url.pathname];
     if (!fn) return new Response(JSON.stringify({ ok: true, service: "de-dyvytysia" }), { headers: { ...cors, "content-type": "application/json" } });

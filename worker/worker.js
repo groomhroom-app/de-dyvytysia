@@ -32,6 +32,13 @@ async function megogo(q) {
     });
     if (items.length >= 20) break;
   }
+  if (!items.length) {
+    // діагностика: що саме прийшло (без вмісту сторінки)
+    const m = html.match(/<[a-z]+[^>]*videoItem[^>]*>/);
+    items.diag = { len: html.length, videoItem: (html.match(/videoItem/g) || []).length,
+      firstTagAttrs: m ? [...m[0].matchAll(/\s([a-z-]+)=/g)].map((x) => x[1]) : null,
+      firstTagStart: m ? m[0].slice(0, 40) : null };
+  }
   return items;
 }
 
@@ -76,6 +83,7 @@ export default {
     if (!res) {
       try {
         const items = await fn(q);
+        if (items.diag) return new Response(JSON.stringify({ items: [], diag: items.diag }), { headers: { ...cors, "content-type": "application/json" } });
         res = new Response(JSON.stringify({ items }), { headers: { "content-type": "application/json", "cache-control": "max-age=21600" } });
         ctx.waitUntil(cache.put(key, res.clone()));
       } catch (e) {

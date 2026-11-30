@@ -67,6 +67,11 @@
   .pg.on { background:var(--accent); color:#000; font-weight:700; }
   .pg:disabled { opacity:.35; }
   .dots { color:var(--muted); }
+  .ctrl { display:flex; gap:8px; margin-top:12px; align-items:center; flex-wrap:wrap; }
+  .ctrl select { flex:1; min-width:150px; height:38px; border:0; border-radius:10px; background:var(--card); color:var(--text); font-size:15px; padding:0 10px; }
+  .kinds { display:flex; background:var(--card); border-radius:10px; padding:3px; }
+  .kb { border:0; background:none; color:var(--muted); padding:7px 10px; border-radius:8px; font-size:14px; }
+  .kb.on { background:var(--accent); color:#000; font-weight:600; }
   .grp { font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--accent); margin:12px 0 2px; }
   .btn { margin-top:8px; border:0; border-radius:10px; padding:8px 12px; background:var(--line); color:var(--text); font-size:14px; }
   #settings { display:none; background:var(--card); border-radius:14px; padding:14px; margin-bottom:12px; }
@@ -237,13 +242,13 @@ function shape(r, forcedType) {
   const date = r.release_date || r.first_air_date || "";
   return { id: r.id, type, title: r.title || r.name, original: r.original_title || r.original_name,
            year: date.slice(0, 4), overview: r.overview || "",
-           rating: r.vote_average || 0, votes: r.vote_count || 0,
+           rating: r.vote_average || 0, votes: r.vote_count || 0, popularity: r.popularity || 0,
            poster: r.poster_path ? `https://image.tmdb.org/t/p/w342${r.poster_path}` : null };
 }
 
 // Стан пошуку для посторінкового показу
 const PER_PAGE = 10;
-const S = { list: [], tmdbPage: 0, tmdbTotal: 0, q: "", note: "" };
+const S = { list: [], tmdbPage: 0, tmdbTotal: 0, q: "", note: "", sort: "best", kind: "all", guessed: new Set() };
 
 function addUnique(items) {
   const seen = new Set(S.list.map((r) => r.type + r.id));
@@ -251,7 +256,7 @@ function addUnique(items) {
 }
 
 async function search(q, m = mode) {
-  S.list = []; S.tmdbPage = 0; S.tmdbTotal = 0; S.q = q;
+  S.list = []; S.tmdbPage = 0; S.tmdbTotal = 0; S.q = q; S.guessed = new Set();
   if (m === "description") {
     const guesses = (await guessTitles(q)).slice(0, 20);
     const hits = await Promise.all(guesses.map(async (g) => {
@@ -277,6 +282,54 @@ async function loadMore() {
 }
 const hasMore = () => S.tmdbPage > 0 && S.tmdbPage < S.tmdbTotal;
 
+// Наскільки назва схожа на запит (0–100)
+function titleScore(m, q) {
+  const nq = norm(q), words = nq.split(" ").filter((w) => w.length > 1);
+  let best = 0;
+  for (const t of [m.title, m.original]) {
+    const nt = norm(t);
+    if (!nt) continue;
+    if (nt === nq) return 100;
+    if (nt.startsWith(nq) || nq.startsWith(nt)) best = Math.max(best, 70);
+    const hit = words.filter((w) => nt.includes(w)).length;
+    if (words.length) best = Math.max(best, Math.round((hit / words.length) * 60));
+  }
+  return best;
+}
+function bestScore(m) {
+  return (S.guessed.has(m.type + m.id) ? 120 : 0) + titleScore(m, S.q) * 2 +
+    Math.log10(1 + m.popularity) * 12 + Math.min(m.votes, 5000) / 500;
+}
+// Відфільтрований і відсортований список
+function view() {
+  let v = S.list.filter((m) => S.kind === "all" || m.type === S.kind);
+  const year = (m) => +m.year || 0;
+  const by = {
+    best: (a, b) => bestScore(b) - bestScore(a),
+    rating: (a, b) => (b.votes >= 20) - (a.votes >= 20) || b.rating - a.rating || b.votes - a.votes,
+    popular: (a, b) => b.popularity - a.popularity,
+    new: (a, b) => year(b) - year(a),
+    old: (a, b) => (year(a) || 9999) - (year(b) || 9999),
+  }[S.sort];
+  return by ? [...v].sort(by) : v;
+}
+// Якщо серед знайденого немає схожої назви — питаємо Gemini, що мав на увазі користувач
+async function addGeminiGuesses(q) {
+  if (!store.get("gemini") || S.list.some((m) => titleScore(m, q) >= 70)) return false;
+  let guesses = [];
+  try { guesses = (await guessTitles(q)).slice(0, 5); } catch { return false; }
+  const hits = await Promise.all(guesses.map(async (g) => {
+    const tv = g.type === "tv";
+    const params = { query: g.title, language: "uk-UA" };
+    if (g.year) params[tv ? "first_air_date_year" : "year"] = g.year;
+    try { const h = (await tmdb(tv ? "/search/tv" : "/search/movie", params)).results?.[0]; return h ? shape(h, tv ? "tv" : "movie") : null; } catch { return null; }
+  }));
+  const found = hits.filter(Boolean);
+  found.forEach((m) => S.guessed.add(m.type + m.id));
+  addUnique(found);
+  return found.length > 0;
+}
+
 // ---- Інтерфейс ----
 function setMode(m) {
   mode = m;
@@ -299,7 +352,12 @@ $("f").onsubmit = async (e) => {
   $("out").innerHTML = `<p class="msg">${mode === "description" ? "Згадую, що це за фільм…" : "Шукаю…"}</p>`;
   try {
     results = await search(q);
-    S.note = "";
+    S.note = ""; S.sort = "best"; S.kind = "all";
+    if (mode === "title" && results.length) {
+      $("out").innerHTML = `<p class="msg">Уточнюю, що саме ти шукаєш…</p>`;
+      if (await addGeminiGuesses(q)) S.note = `<p class="sub" style="margin-top:12px">Схожої назви не знайшлося — нагорі те, що, ймовірно, ти мав на увазі.</p>`;
+      results = S.list;
+    }
     if (!results.length && mode === "title" && store.get("gemini")) {
       $("out").innerHTML = `<p class="msg">За назвою не знайшов — шукаю за змістом…</p>`;
       results = await search(q, "description");
@@ -327,8 +385,8 @@ function card(m, i) {
       </div>`;
 }
 
-function pager(p) {
-  const known = Math.ceil(S.list.length / PER_PAGE);
+function pager(p, list) {
+  const known = Math.ceil(list.length / PER_PAGE);
   const last = hasMore() ? known : known - 1;
   if (known <= 1 && !hasMore()) return "";
   const btn = (n, label = n + 1, on = n === p) => `<button class="pg${on ? " on" : ""}" data-pg="${n}">${label}</button>`;
@@ -341,19 +399,36 @@ function pager(p) {
   if (hasMore()) html += `<span class="dots">…</span>`;
   html += p < last ? btn(p + 1, "›", false) : `<button class="pg" disabled>›</button>`;
   const total = S.tmdbTotal ? ` з ~${Math.min(S.tmdbTotal * 20, 9999)}` : "";
-  return html + `</div><div class="sub" style="text-align:center">Сторінка ${p + 1} · показано ${p * PER_PAGE + 1}–${Math.min((p + 1) * PER_PAGE, S.list.length)}${hasMore() ? total : ` з ${S.list.length}`}</div>`;
+  return html + `</div><div class="sub" style="text-align:center">Сторінка ${p + 1} · показано ${p * PER_PAGE + 1}–${Math.min((p + 1) * PER_PAGE, list.length)}${hasMore() ? total : ` з ${list.length}`}</div>`;
+}
+
+function controls() {
+  const opt = (v, t) => `<option value="${v}"${S.sort === v ? " selected" : ""}>${t}</option>`;
+  const k = (v, t) => `<button class="kb${S.kind === v ? " on" : ""}" data-kind="${v}">${t}</button>`;
+  return `<div class="ctrl">
+    <select id="sortSel" aria-label="Сортування">${opt("best", "Найкращий збіг")}${opt("rating", "За рейтингом")}${opt("popular", "Популярні")}${opt("new", "Спочатку новіші")}${opt("old", "Спочатку старіші")}</select>
+    <div class="kinds">${k("all", "Усі")}${k("movie", "Фільми")}${k("tv", "Серіали")}</div>
+  </div>`;
+}
+
+// Для сортування/фільтра догружаємо до 5 сторінок TMDB (до 100 результатів)
+async function loadForSorting() {
+  if (S.sort === "best" && S.kind === "all") return;
+  while (hasMore() && S.tmdbPage < 5) await loadMore();
 }
 
 async function showPage(p) {
   // догрузити з TMDB, якщо на цій сторінці бракує результатів
-  while (S.list.length < (p + 1) * PER_PAGE && hasMore()) await loadMore();
+  while (view().length < (p + 1) * PER_PAGE && hasMore()) await loadMore();
   results = S.list;
-  const from = p * PER_PAGE, to = Math.min(from + PER_PAGE, S.list.length);
-  let html = S.note + pager(p);
-  for (let i = from; i < to; i++) html += card(S.list[i], i);
-  html += pager(p);
+  const list = view();
+  const from = p * PER_PAGE, to = Math.min(from + PER_PAGE, list.length);
+  let html = S.note + controls() + pager(p, list);
+  if (!list.length) html += `<p class="msg">Серед знайденого таких немає</p>`;
+  for (let k = from; k < to; k++) html += card(list[k], S.list.indexOf(list[k]));
+  html += pager(p, list);
   $("out").innerHTML = html;
-  for (let i = from; i < to; i++) addImdb(S.list[i], i);
+  for (let k = from; k < to; k++) addImdb(list[k], S.list.indexOf(list[k]));
   document.querySelectorAll("[data-i]").forEach((b) => (b.onclick = () => where(+b.dataset.i)));
   document.querySelectorAll("[data-tr]").forEach((b) => (b.onclick = () => trailer(+b.dataset.tr, b)));
   document.querySelectorAll("[data-more]").forEach((b) => (b.onclick = () => {
@@ -365,6 +440,13 @@ async function showPage(p) {
     await showPage(+b.dataset.pg);
     $("tTitle").scrollIntoView({ behavior: "smooth", block: "start" });
   }));
+  const refresh = async () => {
+    $("sortSel").disabled = true;
+    await loadForSorting();
+    await showPage(0);
+  };
+  $("sortSel").onchange = (e) => { S.sort = e.target.value; refresh(); };
+  document.querySelectorAll("[data-kind]").forEach((b) => (b.onclick = () => { S.kind = b.dataset.kind; refresh(); }));
 }
 
 // Офіційний трейлер з TMDB (YouTube): спершу українською, потім англійською

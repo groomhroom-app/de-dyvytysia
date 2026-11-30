@@ -1,9 +1,12 @@
 // Кешує оболонку додатку; запити до API завжди йдуть у мережу
-const CACHE = "dd-v5";
+const CACHE = "dd-v6";
 const SHELL = ["./", "./index.html", "./manifest.json", "./icon.svg"];
-self.addEventListener("install", (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL))));
+self.addEventListener("install", (e) => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL))); });
 self.addEventListener("activate", (e) => e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k))))));
 self.addEventListener("fetch", (e) => {
   if (new URL(e.request.url).origin !== location.origin) return;
-  e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
+  // завжди питаємо сервер про свіжу версію, кеш — лише без інтернету
+  e.respondWith(fetch(e.request, { cache: "no-cache" }).then((res) => {
+    const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); return res;
+  }).catch(() => caches.match(e.request)));
 });

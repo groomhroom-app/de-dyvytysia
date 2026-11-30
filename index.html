@@ -36,6 +36,7 @@
   .row b { flex:1; font-weight:600; }
   .tag { font-size:12px; padding:2px 8px; border-radius:20px; background:var(--line); color:var(--muted); white-space:nowrap; }
   .tag.ok { background:rgba(62,207,142,.15); color:var(--ok); }
+  .grp { font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--accent); margin:12px 0 2px; }
   .btn { margin-top:8px; border:0; border-radius:10px; padding:8px 12px; background:var(--line); color:var(--text); font-size:14px; }
   #settings { display:none; background:var(--card); border-radius:14px; padding:14px; margin-bottom:12px; }
   #settings label { display:block; font-size:13px; color:var(--muted); margin:10px 0 4px; }
@@ -73,12 +74,33 @@
 <script>
 const TMDB = "https://api.themoviedb.org/3";
 const KIND = { free: "Безкоштовно", ads: "Безкоштовно (з рекламою)", flatrate: "За підпискою", rent: "Оренда", buy: "Покупка" };
-// Українські сервіси: поки посилання на пошук; автоматичну перевірку додамо через окремий сервер
-const UA_SERVICES = [
-  { name: "SWEET.TV", domain: "sweet.tv" },
-  { name: "MEGOGO", domain: "megogo.net" },
-  { name: "Київстар ТБ", domain: "tv.kyivstar.ua" },
-  { name: "Takflix", domain: "takflix.com" },
+// Легальні сервіси для пошуку. search(t, o): t — українська назва, o — оригінальна.
+// Для сайтів без відомого формату пошуку — пошук Google по сайту.
+const g = (domain) => (t) => `https://www.google.com/search?q=${encodeURIComponent(`site:${domain} "${t}"`)}`;
+const SOURCES = [
+  { group: "Українські онлайн-кінотеатри", items: [
+    { name: "SWEET.TV", url: g("sweet.tv"), note: "підписка, частина безкоштовно" },
+    { name: "MEGOGO", url: g("megogo.net"), note: "підписка, оренда, є безкоштовні" },
+    { name: "Київстар ТБ", url: g("tv.kyivstar.ua"), note: "підписка" },
+    { name: "Vodafone TV", url: g("vodafone.ua"), note: "підписка" },
+    { name: "Takflix", url: g("takflix.com"), note: "українське кіно, оренда" },
+    { name: "1+1 video", url: g("1plus1.video"), note: "фільми й серіали 1+1" },
+  ]},
+  { group: "Міжнародні підписки", items: [
+    { name: "Netflix", url: (t, o) => `https://www.netflix.com/search?q=${encodeURIComponent(o)}`, note: "підписка" },
+    { name: "Prime Video", url: (t, o) => `https://www.primevideo.com/search/ref=atv_nb_sug?phrase=${encodeURIComponent(o)}`, note: "підписка, оренда" },
+    { name: "Apple TV+", url: (t, o) => `https://tv.apple.com/search?term=${encodeURIComponent(o)}`, note: "підписка" },
+    { name: "MUBI", url: (t, o) => `https://mubi.com/uk/search/films?query=${encodeURIComponent(o)}`, note: "авторське кіно" },
+  ]},
+  { group: "Оренда та покупка", items: [
+    { name: "Apple TV (iTunes)", url: (t, o) => `https://tv.apple.com/search?term=${encodeURIComponent(o)}`, note: "оренда / покупка" },
+    { name: "Google Play Фільми", url: (t, o) => `https://play.google.com/store/search?q=${encodeURIComponent(o)}&c=movies`, note: "оренда / покупка" },
+    { name: "YouTube Фільми", url: (t, o) => `https://www.youtube.com/results?search_query=${encodeURIComponent(o + " movie")}`, note: "оренда / покупка" },
+  ]},
+  { group: "Безкоштовно й легально", items: [
+    { name: "YouTube (офіційні канали)", url: (t) => `https://www.youtube.com/results?search_query=${encodeURIComponent(t + " повний фільм офіційно")}`, note: "перевіряй, що канал офіційний" },
+    { name: "MEGOGO — безкоштовні", url: g("megogo.net"), note: "розділ «Безкоштовно»" },
+  ]},
 ];
 
 const $ = (id) => document.getElementById(id);
@@ -238,19 +260,28 @@ $("f").onsubmit = async (e) => {
 
 async function where(i) {
   const m = results[i], box = $("w" + i);
+  const t = m.title, o = m.original || m.title;
   box.innerHTML = `<p class="sub">Перевіряю сервіси…</p>`;
-  const rows = [];
+  let html = "";
+
+  // 1) Підтверджені пропозиції в Україні (дані JustWatch через TMDB)
   try {
     const ua = (await tmdb(`/${m.type}/${m.id}/watch/providers`)).results?.UA;
+    const rows = [];
     for (const kind of Object.keys(KIND))
       for (const p of ua?.[kind] || [])
-        rows.push(`<a class="row" href="${esc(ua.link)}" target="_blank">${p.logo_path ? `<img src="https://image.tmdb.org/t/p/w92${p.logo_path}">` : ""}<b>${esc(p.provider_name)}</b><span class="tag ok">${KIND[kind]}</span></a>`);
+        rows.push(`<a class="row" href="${esc(ua.link)}" target="_blank">${p.logo_path ? `<img src="https://image.tmdb.org/t/p/w92${p.logo_path}">` : ""}<b>${esc(p.provider_name)}</b><span class="tag ok">${KIND[kind]} ✓</span></a>`);
+    if (rows.length) html += `<div class="grp">Точно є в Україні</div>` + rows.join("") +
+      `<a class="row" href="${esc(ua.link)}" target="_blank"><b>Ціни та всі варіанти на JustWatch</b><span class="tag">відкрити ›</span></a>`;
   } catch {}
-  for (const s of UA_SERVICES) {
-    const q = encodeURIComponent(`site:${s.domain} "${m.title}"`);
-    rows.push(`<a class="row" href="https://www.google.com/search?q=${q}" target="_blank"><b>${s.name}</b><span class="tag">Перевірити на сайті ›</span></a>`);
+
+  // 2) Де ще пошукати (легальні сервіси)
+  for (const sec of SOURCES) {
+    html += `<div class="grp">${sec.group}</div>`;
+    for (const it of sec.items)
+      html += `<a class="row" href="${esc(it.url(t, o))}" target="_blank"><b>${esc(it.name)}<br><span class="sub" style="font-weight:400">${esc(it.note)}</span></b><span class="tag">шукати ›</span></a>`;
   }
-  box.innerHTML = rows.join("");
+  box.innerHTML = html;
 }
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { updateViaCache: "none" });

@@ -80,6 +80,24 @@
   .favh { font-size:20px; margin:16px 0 0; }
   .chk { display:flex !important; align-items:center; gap:8px; color:var(--text) !important; font-size:14px !important; margin:14px 0 !important; }
   .chk input { width:auto; }
+  .item img.p { cursor:zoom-in; transition:width .2s; }
+  .item.bigp { flex-wrap:wrap; }
+  .item.bigp img.p { width:100%; height:auto; aspect-ratio:2/3; cursor:zoom-out; }
+  .cast { margin-top:8px; }
+  .castlbl { font-size:12px; color:var(--muted); margin-bottom:4px; }
+  .strip { display:flex; gap:8px; overflow-x:auto; padding-bottom:4px; -webkit-overflow-scrolling:touch; scrollbar-width:none; }
+  .strip::-webkit-scrollbar { display:none; }
+  .actor { flex:none; width:64px; border:0; background:none; color:var(--text); padding:0; text-align:center; }
+  .actor img, .actor .noph { width:56px; height:56px; border-radius:50%; object-fit:cover; display:block; margin:0 auto 3px; background:var(--line); }
+  .actor .noph { line-height:56px; font-size:16px; color:var(--muted); }
+  .actor b { display:block; font-size:11px; font-weight:600; line-height:1.2; }
+  .actor span { display:block; font-size:10px; color:var(--muted); line-height:1.2; margin-top:1px; }
+  .actor.sel img, .actor.sel .noph { outline:2px solid var(--accent); }
+  .amenu { display:flex; gap:6px; margin-top:4px; }
+  .amenu .amain { flex:1; background:var(--accent); color:#000; font-weight:600; }
+  .back { margin-top:12px; }
+  .personh { display:flex; gap:12px; align-items:center; margin-top:12px; }
+  .pph { width:64px; height:64px; border-radius:50%; object-fit:cover; }
   .grp { font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--accent); margin:12px 0 2px; }
   .btn { margin-top:8px; border:0; border-radius:10px; padding:8px 12px; background:var(--line); color:var(--text); font-size:14px; }
   #settings { display:none; background:var(--card); border-radius:14px; padding:14px; margin-bottom:12px; }
@@ -332,6 +350,7 @@ async function makeDiscover(words) {
 function markGuessed(items) { items.forEach((m) => S.guessed.add(m.type + m.id)); }
 
 async function search(q, m = mode) {
+  HISTORY.length = 0;
   S.list = []; S.tmdbPage = 0; S.tmdbTotal = 0; S.q = q; S.guessed = new Set(); S.parts = new Set(); S.fetcher = null; S.favMode = false;
   if (m === "description") {
     const g = await guessTitles(q);
@@ -426,7 +445,7 @@ $("clr").onclick = () => { $("q").value = ""; syncClr(); $("q").focus(); };
 $("reset").onclick = () => {
   $("q").value = ""; syncClr();
   $("out").innerHTML = ""; results = [];
-  S.list = []; S.tmdbPage = 0; S.tmdbTotal = 0; S.fetcher = null; S.note = ""; S.favMode = false;
+  S.list = []; S.tmdbPage = 0; S.tmdbTotal = 0; S.fetcher = null; S.note = ""; S.favMode = false; HISTORY.length = 0;
   $("reset").classList.remove("show");
   window.scrollTo({ top: 0, behavior: "smooth" });
   $("q").focus();
@@ -481,14 +500,15 @@ function toggleFav(m, btn) {
   if (S.favMode && !on) showFavs();
 }
 async function showFavs() {
+  if (!S.favMode) pushHistory();
   const list = loadFavs();
   S.list = list; S.fetcher = null; S.tmdbPage = 0; S.tmdbTotal = 0; S.q = ""; S.guessed = new Set(); S.parts = new Set();
   S.favMode = true; S.sort = "added"; S.kind = "all";
   S.note = `<h2 class="favh">★ Вибране${list.length ? ` <span class="sub">${list.length}</span>` : ""}</h2>`;
   results = S.list;
   if (!list.length) {
-    $("out").innerHTML = S.note + `<p class="msg">Тут поки порожньо.<br><span class="sub">Натисни «☆ У вибране» під фільмом, щоб зберегти його на потім.</span></p>`;
-    $("reset").classList.add("show");
+    $("out").innerHTML = backBtn() + S.note + `<p class="msg">Тут поки порожньо.<br><span class="sub">Натисни «☆ У вибране» під фільмом, щоб зберегти його на потім.</span></p>`;
+    $("reset").classList.add("show"); bindBack();
     return;
   }
   await showPage(0);
@@ -498,13 +518,14 @@ $("favBtn").onclick = showFavs;
 
 function card(m, i) {
   return `
-      <div class="item">
-        ${m.poster ? `<img class="p" src="${m.poster}" alt="" loading="lazy">` : `<div class="noimg"></div>`}
+      <div class="item" id="it${i}">
+        ${m.poster ? `<img class="p" src="${m.poster}" alt="" loading="lazy" data-poster="${i}" title="Натисни, щоб збільшити">` : `<div class="noimg"></div>`}
         <div style="flex:1;min-width:0">
           <h3>${esc(m.title)}</h3>
           <div class="sub">${esc(m.year)} · ${m.type === "tv" ? "серіал" : "фільм"}${m.original && m.original !== m.title ? " · " + esc(m.original) : ""}</div>
           <div class="rates" id="r${i}">${rateBadge("TMDB", m.rating, m.votes, `https://www.themoviedb.org/${m.type}/${m.id}`)}</div>
           <div class="ov" id="ov${i}">${esc(m.overview) || "Опису немає"}</div>${m.overview.length > 120 ? `<button class="more" data-more="${i}">Повний опис ▾</button>` : ""}
+          <div class="cast" id="c${i}"></div><div id="cm${i}"></div>
           <div class="acts"><button class="btn" data-tr="${i}">▶ Трейлер</button><button class="btn fav${isFav(m) ? " on" : ""}" data-fav="${i}">${isFav(m) ? "★ У вибраному" : "☆ У вибране"}</button></div><div id="t${i}"></div><div id="w${i}"><button class="btn" data-i="${i}">Де дивитися?</button></div>
         </div>
       </div>`;
@@ -549,15 +570,22 @@ async function showPage(p) {
   results = S.list;
   const list = view();
   const from = p * PER_PAGE, to = Math.min(from + PER_PAGE, list.length);
-  let html = S.note + controls() + pager(p, list);
+  S.page = p;
+  let html = backBtn() + S.note + controls() + pager(p, list);
   if (!list.length) html += `<p class="msg">Серед знайденого таких немає</p>`;
   for (let k = from; k < to; k++) html += card(list[k], S.list.indexOf(list[k]));
   html += pager(p, list);
   $("out").innerHTML = html;
-  for (let k = from; k < to; k++) addImdb(list[k], S.list.indexOf(list[k]));
+  for (let k = from; k < to; k++) addDetails(list[k], S.list.indexOf(list[k]));
   document.querySelectorAll("[data-i]").forEach((b) => (b.onclick = () => where(+b.dataset.i)));
   document.querySelectorAll("[data-tr]").forEach((b) => (b.onclick = () => trailer(+b.dataset.tr, b)));
   document.querySelectorAll("[data-fav]").forEach((b) => (b.onclick = () => toggleFav(S.list[+b.dataset.fav], b)));
+  document.querySelectorAll("[data-poster]").forEach((img) => (img.onclick = () => {
+    const card = $("it" + img.dataset.poster), big = card.classList.toggle("bigp");
+    img.src = big ? img.src.replace("/w342/", "/w780/") : img.src.replace("/w780/", "/w342/");
+    img.title = big ? "Натисни, щоб зменшити" : "Натисни, щоб збільшити";
+  }));
+  bindBack();
   document.querySelectorAll("[data-more]").forEach((b) => (b.onclick = () => {
     const ov = $("ov" + b.dataset.more), open = ov.classList.toggle("open");
     b.textContent = open ? "Згорнути ▴" : "Повний опис ▾";
@@ -650,14 +678,82 @@ function rateBadge(src, val, votes, link) {
   const n = votes >= 1000 ? (votes / 1000).toFixed(votes >= 10000 ? 0 : 1).replace(".0", "") + " тис." : String(votes);
   return `<a class="rate ${cls}" href="${esc(link)}" target="_blank">★ ${v.toFixed(1)} <b>${src}</b> <span>${n} гол.</span></a>`;
 }
-async function addImdb(m, i) {
+// IMDb і актори одним запитом до TMDB
+async function addDetails(m, i) {
   try {
-    const ids = await tmdb(`/${m.type}/${m.id}/external_ids`);
-    if (!ids.imdb_id) return;
+    const credits = m.type === "tv" ? "aggregate_credits" : "credits";
+    const d = await tmdb(`/${m.type}/${m.id}`, { language: "uk-UA", append_to_response: `${credits},external_ids` });
+    const imdb = d.external_ids?.imdb_id;
     const box = $("r" + i);
-    if (box) box.insertAdjacentHTML("beforeend", `<a class="rate imdb" href="https://www.imdb.com/title/${encodeURIComponent(ids.imdb_id)}/" target="_blank"><b>IMDb</b> оцінка ›</a>`);
+    if (imdb && box) box.insertAdjacentHTML("beforeend", `<a class="rate imdb" href="https://www.imdb.com/title/${encodeURIComponent(imdb)}/" target="_blank"><b>IMDb</b> оцінка ›</a>`);
+    const cast = (d[credits]?.cast || []).slice(0, 15);
+    const cbox = $("c" + i);
+    if (!cbox || !cast.length) return;
+    cbox.innerHTML = `<div class="castlbl">Актори</div><div class="strip">` + cast.map((p) => {
+      const role = p.character || p.roles?.[0]?.character || "";
+      const photo = p.profile_path ? `<img src="https://image.tmdb.org/t/p/w185${p.profile_path}" alt="" loading="lazy">`
+        : `<span class="noph">${esc((p.name || "?").split(" ").map((w) => w[0]).slice(0, 2).join(""))}</span>`;
+      return `<button class="actor" data-person="${p.id}" data-name="${esc(p.name)}" data-card="${i}">${photo}<b>${esc(p.name)}</b>${role ? `<span>${esc(role)}</span>` : ""}</button>`;
+    }).join("") + `</div>`;
+    cbox.querySelectorAll(".actor").forEach((b) => (b.onclick = () => actorMenu(b)));
   } catch {}
 }
+
+// Меню під актором: «Фільми з цим актором»
+function actorMenu(b) {
+  const i = b.dataset.card, box = $("cm" + i);
+  const same = box.dataset.person === b.dataset.person && box.innerHTML;
+  document.querySelectorAll(".actor.sel").forEach((x) => x.classList.remove("sel"));
+  if (same) { box.innerHTML = ""; box.dataset.person = ""; return; }
+  b.classList.add("sel");
+  box.dataset.person = b.dataset.person;
+  box.innerHTML = `<div class="amenu"><button class="btn amain" data-go="${b.dataset.person}">🎬 Фільми з ${esc(b.dataset.name)}</button><button class="btn" data-close>✕</button></div>`;
+  box.querySelector("[data-go]").onclick = () => showPerson(+b.dataset.person, b.dataset.name);
+  box.querySelector("[data-close]").onclick = () => actorMenu(b);
+}
+
+// ---- Історія переходів: кнопка «Назад» ----
+const HISTORY = [];
+function snapshot() {
+  return { list: S.list, tmdbPage: S.tmdbPage, tmdbTotal: S.tmdbTotal, q: S.q, note: S.note, sort: S.sort, kind: S.kind,
+    guessed: S.guessed, parts: S.parts, fetcher: S.fetcher, favMode: S.favMode, title: S.title, page: S.page || 0, y: window.scrollY };
+}
+function pushHistory() { if (S.list.length || S.favMode) HISTORY.push(snapshot()); }
+async function goBack() {
+  const h = HISTORY.pop();
+  if (!h) return;
+  Object.assign(S, h);
+  await showPage(h.page);
+  window.scrollTo({ top: h.y, behavior: "instant" });
+}
+const backBtn = () => HISTORY.length ? `<button class="btn back" id="backBtn">← Назад</button>` : "";
+
+// Усі фільми й серіали з актором
+async function showPerson(id, name) {
+  pushHistory();
+  $("out").innerHTML = `<p class="msg">Шукаю фільми з ${esc(name)}…</p>`;
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  try {
+    const [cr, person] = await Promise.all([
+      tmdb(`/person/${id}/combined_credits`, { language: "uk-UA" }),
+      tmdb(`/person/${id}`, { language: "uk-UA" }).catch(() => ({})),
+    ]);
+    S.list = []; S.fetcher = null; S.tmdbPage = 0; S.tmdbTotal = 0; S.q = ""; S.guessed = new Set(); S.parts = new Set();
+    S.favMode = false; S.sort = "popular"; S.kind = "all";
+    // без ток-шоу, новин і появ «у ролі себе»
+    const items = (cr.cast || []).filter((c) => !c.genre_ids?.some((g) => [10763, 10767].includes(g)) && !/^(себе|himself|herself|self)/i.test(c.character || ""));
+    addUnique(items.map((c) => shape(c)));
+    const photo = person.profile_path ? `<img class="pph" src="https://image.tmdb.org/t/p/w185${person.profile_path}" alt="">` : "";
+    S.note = `<div class="personh">${photo}<div><h2 class="favh" style="margin:0">🎭 ${esc(person.name || name)}</h2><div class="sub">Фільмів і серіалів: ${S.list.length}</div></div></div>`;
+    results = S.list;
+    if (!S.list.length) { $("out").innerHTML = backBtn() + S.note + `<p class="msg">Фільмів не знайшлося</p>`; bindBack(); return; }
+    await showPage(0);
+  } catch (err) {
+    $("out").innerHTML = backBtn() + `<p class="msg">Помилка: ${esc(err.message)}</p>`; bindBack();
+  }
+}
+function bindBack() { const b = $("backBtn"); if (b) b.onclick = goBack; }
+
 
 async function where(i) {
   const m = results[i], box = $("w" + i);

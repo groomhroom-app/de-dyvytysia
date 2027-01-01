@@ -98,6 +98,10 @@
   .back { margin-top:12px; }
   .personh { display:flex; gap:12px; align-items:center; margin-top:12px; }
   .pph { width:64px; height:64px; border-radius:50%; object-fit:cover; }
+  .updbar { display:none; position:fixed; left:12px; right:12px; bottom:calc(env(safe-area-inset-bottom) + 12px); z-index:50;
+    background:var(--accent); color:#000; border-radius:14px; padding:10px 12px; align-items:center; justify-content:space-between; font-weight:600; box-shadow:0 6px 24px rgba(0,0,0,.5); }
+  .updbar.show { display:flex; }
+  .updbar button { border:0; background:#000; color:var(--accent); border-radius:10px; padding:8px 14px; font-weight:700; }
   .grp { font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--accent); margin:12px 0 2px; }
   .btn { margin-top:8px; border:0; border-radius:10px; padding:8px 12px; background:var(--line); color:var(--text); font-size:14px; }
   #settings { display:none; background:var(--card); border-radius:14px; padding:14px; margin-bottom:12px; }
@@ -132,7 +136,10 @@
   <input id="kGem" autocomplete="off" placeholder="AIza…">
   <label class="chk"><input type="checkbox" id="hideZh"> Приховувати китайські фільми й серіали</label>
   <button class="btn" id="save" style="background:var(--accent);color:#000;font-weight:600">Зберегти</button>
+  <button class="btn" id="forceUpd" style="margin-left:6px">↻ Оновити додаток</button>
+  <div class="sub" style="margin-top:8px">Версія <span id="verLbl"></span></div>
 </div>
+<div id="updBar" class="updbar"><span>Є нова версія додатка</span><button id="updBtn">Оновити</button></div>
 
 <div class="tabs">
   <button id="tTitle" class="on" type="button">За назвою</button>
@@ -147,6 +154,7 @@
 <p class="sub" style="text-align:center;margin-top:28px">Дані про фільми: <a href="https://www.themoviedb.org" target="_blank" style="color:var(--muted)">TMDB</a> · де дивитися: <a href="https://www.justwatch.com/ua" target="_blank" style="color:var(--muted)">JustWatch</a>.<br>Цей продукт використовує TMDB API, але не схвалений і не сертифікований TMDB.</p>
 
 <script>
+const APP_VERSION = "22";
 const TMDB = "https://api.themoviedb.org/3";
 const KIND = { free: "Безкоштовно", ads: "Безкоштовно (з рекламою)", flatrate: "За підпискою", rent: "Оренда", buy: "Покупка" };
 // Легальні сервіси для пошуку. search(t, o): t — українська назва, o — оригінальна.
@@ -808,6 +816,25 @@ async function where(i) {
   };
 }
 
+
+// ---- Оновлення: перевіряємо version.json в обхід кешу ----
+async function hardReload() {
+  try { const ks = await caches.keys(); await Promise.all(ks.map((k) => caches.delete(k))); } catch {}
+  try { const regs = await navigator.serviceWorker?.getRegistrations?.() || []; await Promise.all(regs.map((r) => r.update().catch(() => {}))); } catch {}
+  location.replace(location.pathname + "?v=" + Date.now());
+}
+async function checkUpdate() {
+  try {
+    const r = await fetch("version.json?t=" + Date.now(), { cache: "no-store" });
+    const v = (await r.json()).version;
+    if (v && v !== APP_VERSION) $("updBar").classList.add("show");
+  } catch {}
+}
+$("verLbl").textContent = APP_VERSION;
+$("updBtn").onclick = hardReload;
+$("forceUpd").onclick = hardReload;
+checkUpdate();
+document.addEventListener("visibilitychange", () => { if (!document.hidden) checkUpdate(); });
 updateFavCount();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { updateViaCache: "none" });
 </script>

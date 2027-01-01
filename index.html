@@ -74,6 +74,12 @@
   .kb.on { background:var(--accent); color:#000; font-weight:600; }
   .reset { display:none; margin:10px 0 0 auto; border:0; border-radius:10px; padding:8px 14px; background:var(--card); color:var(--accent); font-size:14px; font-weight:600; }
   .reset.show { display:block; }
+  .hbtns { display:flex; gap:8px; }
+  .favbtn { width:auto; min-width:40px; padding:0 10px; color:var(--accent); font-size:17px; }
+  .btn.fav.on { background:rgba(255,176,32,.18); color:var(--accent); }
+  .favh { font-size:20px; margin:16px 0 0; }
+  .chk { display:flex !important; align-items:center; gap:8px; color:var(--text) !important; font-size:14px !important; margin:14px 0 !important; }
+  .chk input { width:auto; }
   .grp { font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--accent); margin:12px 0 2px; }
   .btn { margin-top:8px; border:0; border-radius:10px; padding:8px 12px; background:var(--line); color:var(--text); font-size:14px; }
   #settings { display:none; background:var(--card); border-radius:14px; padding:14px; margin-bottom:12px; }
@@ -96,7 +102,7 @@
       <path class="play" d="M254 200 L310 238 L254 276 Z" fill="#ffb020" stroke="#ffb020" stroke-width="10" stroke-linejoin="round"/>
     </g>
   </svg><span class="ttl"><span style="color:var(--text)">Де</span> <span>дивитися</span></span></h1>
-  <button class="gear" id="gear" aria-label="Налаштування">⚙︎</button>
+  <div class="hbtns"><button class="gear favbtn" id="favBtn" aria-label="Вибране">★<span id="favCount"></span></button><button class="gear" id="gear" aria-label="Налаштування">⚙︎</button></div>
 </header>
 
 <div id="settings">
@@ -106,6 +112,7 @@
   <input id="kTmdb" autocomplete="off" placeholder="eyJhbGciOi…">
   <label>Gemini API key — для пошуку за описом (<a href="https://aistudio.google.com/apikey" target="_blank">отримати</a>)</label>
   <input id="kGem" autocomplete="off" placeholder="AIza…">
+  <label class="chk"><input type="checkbox" id="hideZh"> Приховувати китайські фільми й серіали</label>
   <button class="btn" id="save" style="background:var(--accent);color:#000;font-weight:600">Зберегти</button>
 </div>
 
@@ -162,8 +169,9 @@ let mode = "title", results = [];
 // ---- Налаштування ----
 function toggleSettings(show) { $("settings").style.display = show ? "block" : "none"; }
 $("kTmdb").value = store.get("tmdb"); $("kGem").value = store.get("gemini");
+$("hideZh").checked = store.get("hideZh") !== "0";
 $("gear").onclick = () => toggleSettings($("settings").style.display !== "block");
-$("save").onclick = () => { store.set("tmdb", $("kTmdb").value.trim()); store.set("gemini", $("kGem").value.trim()); store.set("gemModels", ""); store.set("gemGood", ""); toggleSettings(false); };
+$("save").onclick = () => { store.set("tmdb", $("kTmdb").value.trim()); store.set("gemini", $("kGem").value.trim()); store.set("gemModels", ""); store.set("gemGood", ""); store.set("hideZh", $("hideZh").checked ? "1" : "0"); toggleSettings(false); };
 if (!store.get("tmdb")) toggleSettings(true);
 
 // ---- API ----
@@ -257,7 +265,7 @@ function shape(r, forcedType) {
   const date = r.release_date || r.first_air_date || "";
   return { id: r.id, type, title: r.title || r.name, original: r.original_title || r.original_name,
            year: date.slice(0, 4), overview: r.overview || "",
-           rating: r.vote_average || 0, votes: r.vote_count || 0, popularity: r.popularity || 0,
+           rating: r.vote_average || 0, votes: r.vote_count || 0, popularity: r.popularity || 0, lang: r.original_language || "",
            poster: r.poster_path ? `https://image.tmdb.org/t/p/w342${r.poster_path}` : null };
 }
 
@@ -324,7 +332,7 @@ async function makeDiscover(words) {
 function markGuessed(items) { items.forEach((m) => S.guessed.add(m.type + m.id)); }
 
 async function search(q, m = mode) {
-  S.list = []; S.tmdbPage = 0; S.tmdbTotal = 0; S.q = q; S.guessed = new Set(); S.parts = new Set(); S.fetcher = null;
+  S.list = []; S.tmdbPage = 0; S.tmdbTotal = 0; S.q = q; S.guessed = new Set(); S.parts = new Set(); S.fetcher = null; S.favMode = false;
   if (m === "description") {
     const g = await guessTitles(q);
     const limit = g.type === "topic" ? 30 : 5;
@@ -379,7 +387,8 @@ function bestScore(m) {
 }
 // Відфільтрований і відсортований список
 function view() {
-  let v = S.list.filter((m) => S.kind === "all" || m.type === S.kind);
+  const hideZh = store.get("hideZh") !== "0";
+  let v = S.list.filter((m) => (S.kind === "all" || m.type === S.kind) && !(hideZh && HIDDEN_LANGS.has(m.lang) && !S.favMode));
   const year = (m) => +m.year || 0;
   const by = {
     best: (a, b) => bestScore(b) - bestScore(a),
@@ -387,6 +396,7 @@ function view() {
     popular: (a, b) => b.popularity - a.popularity,
     new: (a, b) => year(b) - year(a),
     old: (a, b) => (year(a) || 9999) - (year(b) || 9999),
+    added: (a, b) => (b.added || 0) - (a.added || 0),
   }[S.sort];
   return by ? [...v].sort(by) : v;
 }
@@ -416,7 +426,7 @@ $("clr").onclick = () => { $("q").value = ""; syncClr(); $("q").focus(); };
 $("reset").onclick = () => {
   $("q").value = ""; syncClr();
   $("out").innerHTML = ""; results = [];
-  S.list = []; S.tmdbPage = 0; S.tmdbTotal = 0; S.fetcher = null; S.note = "";
+  S.list = []; S.tmdbPage = 0; S.tmdbTotal = 0; S.fetcher = null; S.note = ""; S.favMode = false;
   $("reset").classList.remove("show");
   window.scrollTo({ top: 0, behavior: "smooth" });
   $("q").focus();
@@ -452,6 +462,40 @@ $("f").onsubmit = async (e) => {
   }
 };
 
+// ---- Вибране: фільми, які хочу подивитися (зберігаються на телефоні) ----
+const HIDDEN_LANGS = new Set(["zh", "cn"]);
+const favKey = (m) => m.type + ":" + m.id;
+function loadFavs() { try { return JSON.parse(store.get("favs") || "[]"); } catch { return []; } }
+function saveFavs(list) { store.set("favs", JSON.stringify(list)); updateFavCount(); }
+const isFav = (m) => loadFavs().some((f) => favKey(f) === favKey(m));
+function updateFavCount() { const n = loadFavs().length; $("favCount").textContent = n ? " " + n : ""; }
+function toggleFav(m, btn) {
+  let list = loadFavs();
+  if (list.some((f) => favKey(f) === favKey(m))) list = list.filter((f) => favKey(f) !== favKey(m));
+  else list.unshift({ id: m.id, type: m.type, title: m.title, original: m.original, year: m.year, overview: m.overview,
+    rating: m.rating, votes: m.votes, popularity: m.popularity, lang: m.lang, poster: m.poster, added: Date.now() });
+  saveFavs(list);
+  const on = isFav(m);
+  btn.classList.toggle("on", on);
+  btn.textContent = on ? "★ У вибраному" : "☆ У вибране";
+  if (S.favMode && !on) showFavs();
+}
+async function showFavs() {
+  const list = loadFavs();
+  S.list = list; S.fetcher = null; S.tmdbPage = 0; S.tmdbTotal = 0; S.q = ""; S.guessed = new Set(); S.parts = new Set();
+  S.favMode = true; S.sort = "added"; S.kind = "all";
+  S.note = `<h2 class="favh">★ Вибране${list.length ? ` <span class="sub">${list.length}</span>` : ""}</h2>`;
+  results = S.list;
+  if (!list.length) {
+    $("out").innerHTML = S.note + `<p class="msg">Тут поки порожньо.<br><span class="sub">Натисни «☆ У вибране» під фільмом, щоб зберегти його на потім.</span></p>`;
+    $("reset").classList.add("show");
+    return;
+  }
+  await showPage(0);
+  $("tTitle").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+$("favBtn").onclick = showFavs;
+
 function card(m, i) {
   return `
       <div class="item">
@@ -461,7 +505,7 @@ function card(m, i) {
           <div class="sub">${esc(m.year)} · ${m.type === "tv" ? "серіал" : "фільм"}${m.original && m.original !== m.title ? " · " + esc(m.original) : ""}</div>
           <div class="rates" id="r${i}">${rateBadge("TMDB", m.rating, m.votes, `https://www.themoviedb.org/${m.type}/${m.id}`)}</div>
           <div class="ov" id="ov${i}">${esc(m.overview) || "Опису немає"}</div>${m.overview.length > 120 ? `<button class="more" data-more="${i}">Повний опис ▾</button>` : ""}
-          <div class="acts"><button class="btn" data-tr="${i}">▶ Трейлер</button></div><div id="t${i}"></div><div id="w${i}"><button class="btn" data-i="${i}">Де дивитися?</button></div>
+          <div class="acts"><button class="btn" data-tr="${i}">▶ Трейлер</button><button class="btn fav${isFav(m) ? " on" : ""}" data-fav="${i}">${isFav(m) ? "★ У вибраному" : "☆ У вибране"}</button></div><div id="t${i}"></div><div id="w${i}"><button class="btn" data-i="${i}">Де дивитися?</button></div>
         </div>
       </div>`;
 }
@@ -487,7 +531,7 @@ function controls() {
   const opt = (v, t) => `<option value="${v}"${S.sort === v ? " selected" : ""}>${t}</option>`;
   const k = (v, t) => `<button class="kb${S.kind === v ? " on" : ""}" data-kind="${v}">${t}</button>`;
   return `<div class="ctrl">
-    <select id="sortSel" aria-label="Сортування">${opt("best", "Найкращий збіг")}${opt("rating", "За рейтингом")}${opt("popular", "Популярні")}${opt("new", "Спочатку новіші")}${opt("old", "Спочатку старіші")}</select>
+    <select id="sortSel" aria-label="Сортування">${S.favMode ? opt("added", "Нещодавно додані") : ""}${opt("best", "Найкращий збіг")}${opt("rating", "За рейтингом")}${opt("popular", "Популярні")}${opt("new", "Спочатку новіші")}${opt("old", "Спочатку старіші")}</select>
     <div class="kinds">${k("all", "Усі")}${k("movie", "Фільми")}${k("tv", "Серіали")}</div>
   </div>`;
 }
@@ -513,6 +557,7 @@ async function showPage(p) {
   for (let k = from; k < to; k++) addImdb(list[k], S.list.indexOf(list[k]));
   document.querySelectorAll("[data-i]").forEach((b) => (b.onclick = () => where(+b.dataset.i)));
   document.querySelectorAll("[data-tr]").forEach((b) => (b.onclick = () => trailer(+b.dataset.tr, b)));
+  document.querySelectorAll("[data-fav]").forEach((b) => (b.onclick = () => toggleFav(S.list[+b.dataset.fav], b)));
   document.querySelectorAll("[data-more]").forEach((b) => (b.onclick = () => {
     const ov = $("ov" + b.dataset.more), open = ov.classList.toggle("open");
     b.textContent = open ? "Згорнути ▴" : "Повний опис ▾";
@@ -667,6 +712,7 @@ async function where(i) {
   };
 }
 
+updateFavCount();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { updateViaCache: "none" });
 </script>
 </body>

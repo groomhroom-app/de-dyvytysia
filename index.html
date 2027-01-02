@@ -166,7 +166,7 @@
 <p class="sub" style="text-align:center;margin-top:28px">Дані про фільми: <a href="https://www.themoviedb.org" target="_blank" style="color:var(--muted)">TMDB</a> · де дивитися: <a href="https://www.justwatch.com/ua" target="_blank" style="color:var(--muted)">JustWatch</a>.<br>Цей продукт використовує TMDB API, але не схвалений і не сертифікований TMDB.</p>
 
 <script>
-const APP_VERSION = "27";
+const APP_VERSION = "28";
 const TMDB = "https://api.themoviedb.org/3";
 const KIND = { free: "Безкоштовно", ads: "Безкоштовно (з рекламою)", flatrate: "За підпискою", rent: "Оренда", buy: "Покупка" };
 // Легальні сервіси для пошуку. search(t, o): t — українська назва, o — оригінальна.
@@ -531,6 +531,12 @@ $("f").onsubmit = async (e) => {
   $("q").blur();
   $("out").innerHTML = `<p class="msg">${mode === "description" ? "Згадую, що це за фільм…" : "Шукаю…"}</p>`;
   try {
+    const person = await findPersonForQuery(q);
+    if (person) {
+      HISTORY.length = 0;
+      $("out").innerHTML = `<p class="msg">Шукаю фільми з ${esc(person.name)}…</p>`;
+      if (await loadPerson(person.id, person.name)) { $("reset").classList.add("show"); await showPage(0); return; }
+    }
     results = await search(q);
     S.note = ""; S.sort = "best"; S.kind = "all"; S.minRate = "0"; S.era = "all";
     if (mode === "title" && results.length) {
@@ -810,29 +816,74 @@ async function goBack() {
 const backBtn = () => HISTORY.length ? `<button class="btn back" id="backBtn">← Назад</button>` : "";
 
 // Усі фільми й серіали з актором
+// Завантажити в результати всі фільми й серіали людини (актора або режисера)
+async function loadPerson(id, name, prefix = "") {
+  const [cr, person] = await Promise.all([
+    tmdb(`/person/${id}/combined_credits`, { language: "uk-UA" }),
+    tmdb(`/person/${id}`, { language: "uk-UA" }).catch(() => ({})),
+  ]);
+  S.list = []; S.fetcher = null; S.tmdbPage = 0; S.tmdbTotal = 0; S.q = ""; S.guessed = new Set(); S.parts = new Set();
+  S.favMode = false; S.sort = "popular"; S.kind = "all"; S.minRate = "0"; S.era = "all";
+  const directing = person.known_for_department === "Directing";
+  // без ток-шоу, новин, появ «у ролі себе» та озвучки рекламних роликів
+  const skip = (c) => c.genre_ids?.some((g) => [10763, 10767, 10764, 99].includes(g)) || /^(себе|сам|сама|himself|herself|self|narrator)/i.test(c.character || "");
+  let items = (cr.cast || []).filter((c) => !skip(c));
+  if (directing || items.length < 3) items = items.concat((cr.crew || []).filter((c) => c.job === "Director"));
+  addUnique(items.map((c) => shape(c)));
+  const photo = person.profile_path ? `<img class="pph" src="https://image.tmdb.org/t/p/w185${person.profile_path}" alt="">` : "";
+  S.note = prefix + `<div class="personh">${photo}<div><h2 class="favh" style="margin:0">🎭 ${esc(person.name || name)}</h2><div class="sub">${directing ? "Режисер · " : ""}Фільмів і серіалів: ${S.list.length}</div></div></div>`;
+  results = S.list;
+  return S.list.length > 0;
+}
+
+// Усі фільми й серіали з актором (з картки фільму)
 async function showPerson(id, name) {
   pushHistory();
   $("out").innerHTML = `<p class="msg">Шукаю фільми з ${esc(name)}…</p>`;
   window.scrollTo({ top: 0, behavior: "smooth" });
   try {
-    const [cr, person] = await Promise.all([
-      tmdb(`/person/${id}/combined_credits`, { language: "uk-UA" }),
-      tmdb(`/person/${id}`, { language: "uk-UA" }).catch(() => ({})),
-    ]);
-    S.list = []; S.fetcher = null; S.tmdbPage = 0; S.tmdbTotal = 0; S.q = ""; S.guessed = new Set(); S.parts = new Set();
-    S.favMode = false; S.sort = "popular"; S.kind = "all"; S.minRate = "0"; S.era = "all";
-    // без ток-шоу, новин і появ «у ролі себе»
-    const items = (cr.cast || []).filter((c) => !c.genre_ids?.some((g) => [10763, 10767].includes(g)) && !/^(себе|himself|herself|self)/i.test(c.character || ""));
-    addUnique(items.map((c) => shape(c)));
-    const photo = person.profile_path ? `<img class="pph" src="https://image.tmdb.org/t/p/w185${person.profile_path}" alt="">` : "";
-    S.note = `<div class="personh">${photo}<div><h2 class="favh" style="margin:0">🎭 ${esc(person.name || name)}</h2><div class="sub">Фільмів і серіалів: ${S.list.length}</div></div></div>`;
-    results = S.list;
-    if (!S.list.length) { $("out").innerHTML = backBtn() + S.note + `<p class="msg">Фільмів не знайшлося</p>`; bindBack(); return; }
+    if (!(await loadPerson(id, name))) { $("out").innerHTML = backBtn() + S.note + `<p class="msg">Фільмів не знайшлося</p>`; bindBack(); return; }
     await showPage(0);
   } catch (err) {
     $("out").innerHTML = backBtn() + `<p class="msg">Помилка: ${esc(err.message)}</p>`; bindBack();
   }
 }
+
+// ---- Пошук за актором: «фільми з Томом Харді», «Том Гарді», «Tom Hardy» ----
+const PERSON_INTENT = /(^|\s)(з|із|зі|за\s+участю|з\s+участю|актор\w*|акторк\w*|режисер\w*|грає|зіграв\w*|знімав\w*|with|starring)(\s|$)/i;
+async function tmdbPerson(name) {
+  const r = (await tmdb("/search/person", { query: name, language: "uk-UA" })).results || [];
+  return r.filter((p) => ["Acting", "Directing"].includes(p.known_for_department)).sort((a, b) => b.popularity - a.popularity)[0] || null;
+}
+async function findPersonForQuery(q) {
+  const intent = PERSON_INTENT.test(q);
+  const words = norm(q).split(" ").filter(Boolean);
+  // 1) запит — це саме ім'я («Том Гарді», «Tom Hardy»): точний збіг імені
+  if (!intent && words.length >= 2 && words.length <= 4) {
+    const p = await tmdbPerson(q).catch(() => null);
+    if (p && p.popularity >= 2 && (norm(p.name) === norm(q) || norm(p.original_name || "") === norm(q))) return p;
+    if (!p) return null;
+    return null;
+  }
+  if (!intent) return null;
+  // 2) «фільми з …»: ім'я після слова-ознаки; відмінки й різне написання (Харді/Гарді) — через Gemini
+  const tail = q.replace(/^.*?(?:^|\s)(?:з|із|зі|за\s+участю|з\s+участю|актор\w*|акторк\w*|режисер\w*|грає|зіграв\w*|знімав\w*|with|starring)\s+/i, "").trim();
+  if (store.get("gemini")) {
+    try {
+      const en = (await geminiParts([{ text: `Користувач шукає фільми: """${q}""". Якщо в запиті йдеться про конкретного актора, акторку чи режисера — поверни ЛИШЕ його повне ім'я англійською в називному відмінку (наприклад: Tom Hardy). Якщо ні — поверни порожній рядок.` }]))
+        .replace(/["«».]/g, "").trim();
+      if (en && en.length < 60) { const p = await tmdbPerson(en); if (p) return p; }
+    } catch {}
+  }
+  // без Gemini: пробуємо як є і з відкинутими закінченнями орудного відмінка (Томом → Том)
+  for (const cand of [tail, tail.split(" ").map((w) => w.replace(/(ом|ем|єм|ою|ею|ім|им)$/i, "")).join(" ")]) {
+    if (cand.length < 3) continue;
+    const p = await tmdbPerson(cand).catch(() => null);
+    if (p && p.popularity >= 2) return p;
+  }
+  return null;
+}
+
 function bindBack() { const b = $("backBtn"); if (b) b.onclick = goBack; }
 
 

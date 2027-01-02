@@ -166,7 +166,7 @@
 <p class="sub" style="text-align:center;margin-top:28px">Дані про фільми: <a href="https://www.themoviedb.org" target="_blank" style="color:var(--muted)">TMDB</a> · де дивитися: <a href="https://www.justwatch.com/ua" target="_blank" style="color:var(--muted)">JustWatch</a>.<br>Цей продукт використовує TMDB API, але не схвалений і не сертифікований TMDB.</p>
 
 <script>
-const APP_VERSION = "28";
+const APP_VERSION = "29";
 const TMDB = "https://api.themoviedb.org/3";
 const KIND = { free: "Безкоштовно", ads: "Безкоштовно (з рекламою)", flatrate: "За підпискою", rent: "Оренда", buy: "Покупка" };
 // Легальні сервіси для пошуку. search(t, o): t — українська назва, o — оригінальна.
@@ -247,12 +247,12 @@ async function listModels(key) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Виклик Gemini з довільними частинами (текст, аудіо); повертає текст відповіді
-async function geminiParts(parts, audio = false) {
+async function geminiParts(parts, audio = false, web = false) {
   const key = store.get("gemini");
   if (!key) throw new Error("немає ключа Gemini");
   let models = await listModels(key);
   if (audio) models = [...models.filter((m) => !m.includes("lite")), ...models.filter((m) => m.includes("lite"))];
-  const goodKey = audio ? "gemAudio" : "gemGood";
+  const goodKey = audio ? "gemAudio" : web ? "gemWeb" : "gemGood";
   const good = store.get(goodKey);
   if (good && models.includes(good)) models = [good, ...models.filter((m) => m !== good)];
   let last = 0;
@@ -260,7 +260,7 @@ async function geminiParts(parts, audio = false) {
     for (let attempt = 0; attempt < 2; attempt++) {
       const r = await fetch(`${GEM}/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
         method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ contents: [{ parts }], generationConfig: { temperature: 0 } }) });
+        body: JSON.stringify({ contents: [{ parts }], generationConfig: { temperature: 0 }, ...(web ? { tools: [{ google_search: {} }] } : {}) }) });
       last = r.status;
       if (r.ok) { store.set(goodKey, model); const d = await r.json(); return (d?.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("").trim(); }
       if (r.status === 503 || r.status === 429 || r.status === 500) { if (!attempt) await sleep(1500); continue; }
@@ -344,13 +344,16 @@ function addUnique(items) {
 async function findGuesses(titles) {
   const hits = await Promise.all(titles.map(async (g) => {
     const tv = g.type === "tv";
-    const params = { query: g.title, language: "uk-UA" };
-    if (g.year) params[tv ? "first_air_date_year" : "year"] = g.year;
-    try {
-      let h = (await tmdb(tv ? "/search/tv" : "/search/movie", params)).results?.[0];
-      if (!h && g.year) { delete params.year; delete params.first_air_date_year; h = (await tmdb(tv ? "/search/tv" : "/search/movie", params)).results?.[0]; }
-      return h ? shape(h, tv ? "tv" : "movie") : null;
-    } catch { return null; }
+    for (const name of [...new Set([g.title, g.title_en].filter(Boolean))]) {
+      const params = { query: name, language: "uk-UA" };
+      if (g.year) params[tv ? "first_air_date_year" : "year"] = g.year;
+      try {
+        let h = (await tmdb(tv ? "/search/tv" : "/search/movie", params)).results?.[0];
+        if (!h && g.year) { delete params.year; delete params.first_air_date_year; h = (await tmdb(tv ? "/search/tv" : "/search/movie", params)).results?.[0]; }
+        if (h) return shape(h, tv ? "tv" : "movie");
+      } catch {}
+    }
+    return null;
   }));
   return hits.filter(Boolean);
 }
@@ -478,11 +481,26 @@ function view() {
   return by ? [...v].sort(by) : v;
 }
 // Якщо серед знайденого немає схожої назви — питаємо Gemini, що мав на увазі користувач
+// Свіжі фільми (наприклад, щойно на Netflix) часто ще без української назви в TMDB,
+// а модель може їх не знати — тому Gemini шукає оригінальну назву в Google
+async function lookupTitleWeb(q) {
+  const text = await geminiParts([{ text:
+    `Знайди в інтернеті фільм або серіал, який українською (або російською) називається чи описується так: """${q}""". ` +
+    `Поверни ЛИШЕ JSON-масив до 3 найімовірніших варіантів, без пояснень: ` +
+    `[{"title": "оригінальна назва", "title_en": "англійська назва", "year": рік виходу числом, "type": "movie" або "tv"}]` }], false, true);
+  const m = text.match(/\[[\s\S]*\]/);
+  if (!m) return [];
+  try { const a = JSON.parse(m[0]); return Array.isArray(a) ? a.filter((x) => x && x.title) : []; } catch { return []; }
+}
+
 async function addGeminiGuesses(q) {
   if (!store.get("gemini") || S.list.some((m) => titleScore(m, q) >= 70)) return false;
-  let g;
-  try { g = await guessTitles(q); } catch { return false; }
-  const found = await findGuesses(g.titles.slice(0, 5));
+  let found = [];
+  // спершу — пошук в інтернеті (знайде й новинки), потім — знання моделі
+  try { found = await findGuesses((await lookupTitleWeb(q)).slice(0, 3)); } catch {}
+  if (!found.length) {
+    try { const g = await guessTitles(q); found = await findGuesses(g.titles.slice(0, 5)); } catch { return false; }
+  }
   const parts = await expandCollections(found, 2);
   markGuessed(found); parts.forEach((x) => S.parts.add(x.type + x.id));
   addUnique(found); addUnique(parts);
@@ -540,9 +558,13 @@ $("f").onsubmit = async (e) => {
     results = await search(q);
     S.note = ""; S.sort = "best"; S.kind = "all"; S.minRate = "0"; S.era = "all";
     if (mode === "title" && results.length) {
-      $("out").innerHTML = `<p class="msg">Уточнюю, що саме ти шукаєш…</p>`;
+      $("out").innerHTML = `<p class="msg">Уточнюю, що саме ти шукаєш (шукаю і в інтернеті)…</p>`;
       if (await addGeminiGuesses(q)) S.note = `<p class="sub" style="margin-top:12px">Схожої назви не знайшлося — нагорі те, що, ймовірно, ти мав на увазі.</p>`;
       results = S.list;
+    }
+    if (!results.length && mode === "title" && store.get("gemini")) {
+      $("out").innerHTML = `<p class="msg">Шукаю в інтернеті, що це за фільм…</p>`;
+      if (await addGeminiGuesses(q)) { results = S.list; S.note = `<p class="sub" style="margin-top:12px">Знайшов за оригінальною назвою (в базі ще немає української):</p>`; }
     }
     if (!results.length && mode === "title" && store.get("gemini")) {
       $("out").innerHTML = `<p class="msg">За назвою не знайшов — шукаю за змістом…</p>`;

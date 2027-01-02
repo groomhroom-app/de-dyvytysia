@@ -166,7 +166,7 @@
 <p class="sub" style="text-align:center;margin-top:28px">Дані про фільми: <a href="https://www.themoviedb.org" target="_blank" style="color:var(--muted)">TMDB</a> · де дивитися: <a href="https://www.justwatch.com/ua" target="_blank" style="color:var(--muted)">JustWatch</a>.<br>Цей продукт використовує TMDB API, але не схвалений і не сертифікований TMDB.</p>
 
 <script>
-const APP_VERSION = "25";
+const APP_VERSION = "26";
 const TMDB = "https://api.themoviedb.org/3";
 const KIND = { free: "Безкоштовно", ads: "Безкоштовно (з рекламою)", flatrate: "За підпискою", rent: "Оренда", buy: "Покупка" };
 // Легальні сервіси для пошуку. search(t, o): t — українська назва, o — оригінальна.
@@ -929,7 +929,7 @@ function startBrowserSR() {
     voice = null; micState(false);
     if (e.error === "no-speech") { micHint("Не почув голосу. Натисни мікрофон і говори одразу."); return; }
     srBroken = true; // not-allowed / service-not-allowed / network / audio-capture
-    if (canRecord()) startRecording();
+    if (canRecord()) micHint("Вбудоване розпізнавання недоступне (" + e.error + "). Натисни мікрофон ще раз — розпізнаю через Gemini.");
     else micHint(e.error === "not-allowed" || e.error === "service-not-allowed"
       ? "iPhone не дав розпізнавання. Увімкни Siri та диктування в налаштуваннях або натисни 🎤 на клавіатурі."
       : "Розпізнавання не вдалося. Натисни 🎤 на клавіатурі iPhone і диктуй.");
@@ -940,72 +940,99 @@ function startBrowserSR() {
   r.start();
 }
 
-const canRecord = () => !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder && store.get("gemini"));
+const AC = window.AudioContext || window.webkitAudioContext;
+const canRecord = () => !!(navigator.mediaDevices?.getUserMedia && AC && store.get("gemini"));
 
-// Перетворити запис (Safari дає audio/mp4) на WAV 16 кГц моно — його Gemini точно розуміє
-async function toWavBase64(blob) {
-  const AC = window.AudioContext || window.webkitAudioContext;
-  const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+// Запис «сирого» звуку через Web Audio (без MediaRecorder — на iPhone так надійніше) → WAV 16 кГц → Gemini.
+// Викликається ПРЯМО з натискання кнопки: iPhone дозволяє вмикати звук лише у відповідь на дотик.
+function startRecording() {
   const ac = new AC();
-  const buf = await blobToBuffer(ac, blob);
-  ac.close?.();
-  const rate = 16000, off = new OAC(1, Math.max(1, Math.ceil(buf.duration * rate)), rate);
-  const src = off.createBufferSource(); src.buffer = buf; src.connect(off.destination); src.start(0);
-  const out = (await off.startRendering()).getChannelData(0);
-  const view = new DataView(new ArrayBuffer(44 + out.length * 2));
-  const w = (o, str) => [...str].forEach((c, k) => view.setUint8(o + k, c.charCodeAt(0)));
-  w(0, "RIFF"); view.setUint32(4, 36 + out.length * 2, true); w(8, "WAVE"); w(12, "fmt ");
+  ac.resume?.();
+  const chunks = [];
+  let stream = null, src = null, proc = null, done = false, cancelled = false;
+  let heard = false, lastLoud = 0, started = performance.now();
+  micState(true); micHint("Говори… пошук почнеться, щойно замовкнеш");
+
+  const stop = async () => {
+    if (done) return; done = true;
+    clearInterval(tick);
+    try { proc && proc.disconnect(); src && src.disconnect(); } catch {}
+    stream && stream.getTracks().forEach((t) => t.stop());
+    const rate = ac.sampleRate; try { ac.close(); } catch {}
+    micState(false);
+    if (cancelled) { voice = null; return; }
+    if (!heard) { voice = null; micHint("Не почув голосу. Натисни мікрофон і говори ближче до телефона."); return; }
+    micHint("Розпізнаю…");
+    try {
+      const text = await geminiParts([
+        { inline_data: { mime_type: "audio/wav", data: wavBase64(chunks, rate) } },
+        { text: "Це короткий голосовий запит українською (можливо з англійськими назвами) для пошуку фільму чи серіалу. Запиши дослівно сказане. Поверни лише сам текст без лапок, пояснень і крапки. Якщо мовлення немає — поверни порожній рядок." },
+      ]);
+      voiceDone(text);
+    } catch (err) { voice = null; micHint("Не вдалося розпізнати: " + err.message); }
+  };
+  // тиша після мовлення 1.5 с → кінець; максимум 9 с; якщо 5 с взагалі тиша — теж кінець
+  const tick = setInterval(() => {
+    const now = performance.now();
+    if (now - started > 9000 || (heard && now - lastLoud > 1500) || (!heard && now - started > 5000)) stop();
+  }, 200);
+  voice = { stop, cancel: () => { cancelled = true; stop(); } };
+
+  navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }).then((st) => {
+    if (done) { st.getTracks().forEach((t) => t.stop()); return; }
+    stream = st;
+    src = ac.createMediaStreamSource(st);
+    proc = ac.createScriptProcessor(4096, 1, 1);
+    proc.onaudioprocess = (e) => {
+      const d = e.inputBuffer.getChannelData(0);
+      chunks.push(new Float32Array(d));
+      let sum = 0; for (let k = 0; k < d.length; k += 4) sum += d[k] * d[k];
+      const rms = Math.sqrt(sum / (d.length / 4));
+      if (rms > 0.02) { heard = true; lastLoud = performance.now(); }
+    };
+    src.connect(proc); proc.connect(ac.destination);
+    started = performance.now();
+  }).catch((err) => {
+    done = true; clearInterval(tick); try { ac.close(); } catch {}
+    voice = null; micState(false);
+    micHint("Немає доступу до мікрофона (" + (err.name || "помилка") + "). Дозволь мікрофон для Safari в налаштуваннях iPhone або натисни 🎤 на клавіатурі.");
+  });
+}
+
+// Float32 шматки → WAV 16-bit 16 кГц моно, base64
+function wavBase64(chunks, inRate) {
+  const total = chunks.reduce((n, c) => n + c.length, 0);
+  const all = new Float32Array(total); let o = 0; for (const c of chunks) { all.set(c, o); o += c.length; }
+  const rate = 16000, ratio = inRate / rate, n = Math.floor(total / ratio);
+  const view = new DataView(new ArrayBuffer(44 + n * 2));
+  const w = (off, str) => [...str].forEach((ch, k) => view.setUint8(off + k, ch.charCodeAt(0)));
+  w(0, "RIFF"); view.setUint32(4, 36 + n * 2, true); w(8, "WAVE"); w(12, "fmt ");
   view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
   view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
-  w(36, "data"); view.setUint32(40, out.length * 2, true);
-  for (let k = 0; k < out.length; k++) view.setInt16(44 + k * 2, Math.max(-1, Math.min(1, out[k])) * 0x7fff, true);
+  w(36, "data"); view.setUint32(40, n * 2, true);
+  for (let k = 0; k < n; k++) {
+    // усереднення для зниження частоти без «дзвону»
+    const a = Math.floor(k * ratio), b = Math.min(total, Math.floor((k + 1) * ratio));
+    let v = 0; for (let j = a; j < b; j++) v += all[j]; v /= Math.max(1, b - a);
+    view.setInt16(44 + k * 2, Math.max(-1, Math.min(1, v)) * 0x7fff, true);
+  }
   const bytes = new Uint8Array(view.buffer); let bin = "";
   for (let k = 0; k < bytes.length; k += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(k, k + 0x8000));
   return btoa(bin);
 }
-async function blobToBuffer(ac, blob) {
-  const ab = await blob.arrayBuffer();
-  return new Promise((res, rej) => ac.decodeAudioData(ab, res, rej));
-}
 
-async function startRecording() {
-  let stream;
-  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
-  catch { micHint("Немає доступу до мікрофона. Дозволь його в налаштуваннях iPhone або натисни 🎤 на клавіатурі."); return; }
-  const type = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"].find((t) => MediaRecorder.isTypeSupported?.(t)) || "";
-  const rec = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
-  const chunks = [];
-  let cancelled = false;
-  rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-  const timer = setTimeout(() => rec.state === "recording" && rec.stop(), 8000); // до 8 секунд
-  rec.onstop = async () => {
-    clearTimeout(timer); stream.getTracks().forEach((t) => t.stop());
-    micState(false);
-    if (cancelled) { voice = null; return; }
-    micHint("Розпізнаю…");
-    try {
-      const blob = new Blob(chunks, { type: rec.mimeType || type || "audio/mp4" });
-      if (blob.size < 2000) { voice = null; micHint("Запис надто короткий. Натисни мікрофон і говори 2–3 секунди."); return; }
-      let part;
-      try { part = { inline_data: { mime_type: "audio/wav", data: await toWavBase64(blob) } }; }
-      catch { const b64 = await new Promise((res) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(",")[1]); fr.readAsDataURL(blob); }); part = { inline_data: { mime_type: (blob.type || "audio/mp4").split(";")[0], data: b64 } }; }
-      const text = await geminiParts([part, { text: "Це короткий голосовий запит українською для пошуку фільму чи серіалу. Запиши дослівно сказане. Поверни лише сам текст, без лапок, пояснень і крапки в кінці. Якщо мовлення немає — поверни порожній рядок." }]);
-      voiceDone(text);
-    } catch (err) { voice = null; micHint("Не вдалося розпізнати: " + err.message); }
-  };
-  voice = { stop: () => rec.state === "recording" && rec.stop(), cancel: () => { cancelled = true; if (rec.state === "recording") rec.stop(); } };
-  micState(true); micHint("Записую (до 8 с)… натисни мікрофон, щоб завершити раніше");
-  rec.start();
-}
+// Іконка на головному екрані iPhone: вбудоване розпізнавання там часто заборонене — одразу пишемо через Gemini
+const standalone = () => navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
 
 $("mic").onclick = () => {
   if (voice) { voice.stop(); return; }
   micHint("");
-  if (SR && !srBroken) { try { startBrowserSR(); return; } catch { srBroken = true; } }
+  if (canRecord() && (srBroken || !SR || standalone())) { startRecording(); return; }
+  if (SR && !srBroken) { try { startBrowserSR(); return; } catch (e) { srBroken = true; } }
   if (canRecord()) { startRecording(); return; }
   $("q").focus();
   micHint(store.get("gemini") ? "Голосовий ввід тут недоступний — натисни 🎤 на клавіатурі iPhone і диктуй."
-    : "Натисни 🎤 на клавіатурі iPhone і диктуй. (Або додай ключ Gemini в ⚙︎ — тоді кнопка запрацює завжди.)");
+    : "Додай ключ Gemini в ⚙︎ — тоді голосовий пошук запрацює завжди. Поки що: натисни 🎤 на клавіатурі iPhone і диктуй.");
 };
 // зміна вкладки або ручне введення зупиняє запис без пошуку
 ["tTitle", "tDesc"].forEach((id) => $(id).addEventListener("click", () => voice?.cancel?.()));

@@ -166,7 +166,7 @@
 <p class="sub" style="text-align:center;margin-top:28px">Дані про фільми: <a href="https://www.themoviedb.org" target="_blank" style="color:var(--muted)">TMDB</a> · де дивитися: <a href="https://www.justwatch.com/ua" target="_blank" style="color:var(--muted)">JustWatch</a>.<br>Цей продукт використовує TMDB API, але не схвалений і не сертифікований TMDB.</p>
 
 <script>
-const APP_VERSION = "26";
+const APP_VERSION = "27";
 const TMDB = "https://api.themoviedb.org/3";
 const KIND = { free: "Безкоштовно", ads: "Безкоштовно (з рекламою)", flatrate: "За підпискою", rent: "Оренда", buy: "Покупка" };
 // Легальні сервіси для пошуку. search(t, o): t — українська назва, o — оригінальна.
@@ -247,11 +247,13 @@ async function listModels(key) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Виклик Gemini з довільними частинами (текст, аудіо); повертає текст відповіді
-async function geminiParts(parts) {
+async function geminiParts(parts, audio = false) {
   const key = store.get("gemini");
   if (!key) throw new Error("немає ключа Gemini");
   let models = await listModels(key);
-  const good = store.get("gemGood");
+  if (audio) models = [...models.filter((m) => !m.includes("lite")), ...models.filter((m) => m.includes("lite"))];
+  const goodKey = audio ? "gemAudio" : "gemGood";
+  const good = store.get(goodKey);
   if (good && models.includes(good)) models = [good, ...models.filter((m) => m !== good)];
   let last = 0;
   for (const model of models.slice(0, 5)) {
@@ -260,7 +262,7 @@ async function geminiParts(parts) {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ contents: [{ parts }], generationConfig: { temperature: 0 } }) });
       last = r.status;
-      if (r.ok) { const d = await r.json(); return (d?.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("").trim(); }
+      if (r.ok) { store.set(goodKey, model); const d = await r.json(); return (d?.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("").trim(); }
       if (r.status === 503 || r.status === 429 || r.status === 500) { if (!attempt) await sleep(1500); continue; }
       break;
     }
@@ -950,7 +952,7 @@ function startRecording() {
   ac.resume?.();
   const chunks = [];
   let stream = null, src = null, proc = null, done = false, cancelled = false;
-  let heard = false, lastLoud = 0, started = performance.now();
+  let heard = false, lastLoud = 0, started = performance.now(), floor = 0, speechAt = 0;
   micState(true); micHint("Говори… пошук почнеться, щойно замовкнеш");
 
   const stop = async () => {
@@ -965,16 +967,18 @@ function startRecording() {
     micHint("Розпізнаю…");
     try {
       const text = await geminiParts([
-        { inline_data: { mime_type: "audio/wav", data: wavBase64(chunks, rate) } },
-        { text: "Це короткий голосовий запит українською (можливо з англійськими назвами) для пошуку фільму чи серіалу. Запиши дослівно сказане. Поверни лише сам текст без лапок, пояснень і крапки. Якщо мовлення немає — поверни порожній рядок." },
-      ]);
+        { inline_data: { mime_type: "audio/wav", data: wavBase64(chunks.slice(Math.max(0, speechAt - 3)), rate) } },
+        { text: "Транскрибуй це аудіо дослівно. Мова переважно українська, можуть бути російські або англійські слова й назви. " +
+                "Пиши рівно те, що вимовлено, тими самими словами — нічого не виправляй, не підставляй назви фільмів, не перекладай і не додавай від себе. " +
+                "Англійські назви пиши латиницею. Поверни лише текст без лапок і крапки в кінці. Якщо слів не чутно — поверни порожній рядок." },
+      ], true);
       voiceDone(text);
     } catch (err) { voice = null; micHint("Не вдалося розпізнати: " + err.message); }
   };
-  // тиша після мовлення 1.5 с → кінець; максимум 9 с; якщо 5 с взагалі тиша — теж кінець
+  // тиша після мовлення 2 с → кінець; максимум 10 с; якщо 6 с взагалі тиша — теж кінець
   const tick = setInterval(() => {
     const now = performance.now();
-    if (now - started > 9000 || (heard && now - lastLoud > 1500) || (!heard && now - started > 5000)) stop();
+    if (now - started > 10000 || (heard && now - lastLoud > 2000) || (!heard && now - started > 6000)) stop();
   }, 200);
   voice = { stop, cancel: () => { cancelled = true; stop(); } };
 
@@ -988,7 +992,9 @@ function startRecording() {
       chunks.push(new Float32Array(d));
       let sum = 0; for (let k = 0; k < d.length; k += 4) sum += d[k] * d[k];
       const rms = Math.sqrt(sum / (d.length / 4));
-      if (rms > 0.02) { heard = true; lastLoud = performance.now(); }
+      const t = performance.now() - started;
+      if (t < 400) { floor = Math.max(floor, rms); return; }      // перші 0.4 с — міряємо фоновий шум
+      if (rms > Math.max(0.012, floor * 2.5)) { if (!heard) speechAt = chunks.length - 1; heard = true; lastLoud = performance.now(); }
     };
     src.connect(proc); proc.connect(ac.destination);
     started = performance.now();
@@ -1003,6 +1009,10 @@ function startRecording() {
 function wavBase64(chunks, inRate) {
   const total = chunks.reduce((n, c) => n + c.length, 0);
   const all = new Float32Array(total); let o = 0; for (const c of chunks) { all.set(c, o); o += c.length; }
+  // нормалізація гучності: тихий запис підсилюємо до ~90% шкали
+  let peak = 0; for (let k = 0; k < total; k++) { const a = Math.abs(all[k]); if (a > peak) peak = a; }
+  const gain = peak > 0.001 ? Math.min(0.9 / peak, 20) : 1;
+  if (gain !== 1) for (let k = 0; k < total; k++) all[k] *= gain;
   const rate = 16000, ratio = inRate / rate, n = Math.floor(total / ratio);
   const view = new DataView(new ArrayBuffer(44 + n * 2));
   const w = (off, str) => [...str].forEach((ch, k) => view.setUint8(off + k, ch.charCodeAt(0)));
